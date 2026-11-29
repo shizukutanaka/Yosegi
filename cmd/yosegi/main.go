@@ -217,10 +217,20 @@ func readJSON(path string, v any) error {
 	if err != nil {
 		return err
 	}
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return fmt.Errorf("%s: top-level null is not valid input", path)
+	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
 		return fmt.Errorf("%s: %w", path, err)
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return fmt.Errorf("%s: trailing data after JSON value", path)
+		}
+		return fmt.Errorf("%s: trailing data after JSON value: %w", path, err)
 	}
 	return nil
 }
