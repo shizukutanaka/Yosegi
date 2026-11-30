@@ -18,6 +18,7 @@
 package tuner
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -117,6 +118,9 @@ func LoadStore(path string) (*Store, error) {
 	}
 	if len(data) == 0 {
 		return s, nil
+	}
+	if string(bytes.TrimSpace(data)) == "null" {
+		return nil, fmt.Errorf("parse tuner store: top-level null is not valid input")
 	}
 	if err := json.Unmarshal(data, s); err != nil {
 		return nil, fmt.Errorf("parse tuner store: %w", err)
