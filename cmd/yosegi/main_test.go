@@ -92,6 +92,9 @@ func TestPlanRejectsBadInputWithFileName(t *testing.T) {
 			`trailing-bench.json: trailing data after JSON value`},
 		{"empty task", []string{"-machine", mp, "-task", writeFile(t, dir, "e.json", `{"name":"e","stages":[],"repeats":1}`)},
 			"e.json: task needs at least one stage"},
+		{"negative compute task", []string{"-machine", mp, "-task", writeFile(t, dir, "negc.json",
+			`{"name":"neg","stages":[{"name":"s0","compute":-5,"mem_bytes":1,"footprint":1}],"repeats":1}`)},
+			`negc.json: invalid task: stage "s0": compute must be finite and >= 0`},
 	}
 	for _, c := range cases {
 		err := runPlanCmd(&bytes.Buffer{}, c.args)

@@ -21,6 +21,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"math"
 
 	"github.com/shizukutanaka/Yosegi/device"
 )
@@ -175,6 +176,76 @@ type Task struct {
 
 	Spec       *SpecCapability `json:"spec,omitempty"`
 	Reductions []Reduction     `json:"reductions,omitempty"`
+}
+
+// Validate reports structural problems (negative values, out-of-range
+// ratios, non-finite numbers). Planning on an invalid task is
+// meaningless, so callers should surface these rather than plan around
+// them — same rule as device.Machine.Validate.
+func (t Task) Validate() []string {
+	var problems []string
+	stageLabel := func(i int, s Stage) string {
+		if s.Name != "" {
+			return fmt.Sprintf("stage %q", s.Name)
+		}
+		return fmt.Sprintf("stage %d", i)
+	}
+	for i, s := range t.Stages {
+		l := stageLabel(i, s)
+		if s.Compute < 0 || math.IsNaN(s.Compute) || math.IsInf(s.Compute, 0) {
+			problems = append(problems, fmt.Sprintf("%s: compute must be finite and >= 0", l))
+		}
+		if s.MemBytes < 0 {
+			problems = append(problems, fmt.Sprintf("%s: negative mem_bytes", l))
+		}
+		if s.IOBytes < 0 {
+			problems = append(problems, fmt.Sprintf("%s: negative io_bytes", l))
+		}
+		if s.Footprint < 0 {
+			problems = append(problems, fmt.Sprintf("%s: negative footprint", l))
+		}
+		if s.ExpertBytes < 0 {
+			problems = append(problems, fmt.Sprintf("%s: negative expert_bytes", l))
+		}
+		if s.Activation < 0 {
+			problems = append(problems, fmt.Sprintf("%s: negative activation", l))
+		}
+		if s.ActiveExpertRatio < 0 || s.ActiveExpertRatio > 1 || math.IsNaN(s.ActiveExpertRatio) {
+			problems = append(problems, fmt.Sprintf("%s: active_expert_ratio must be in [0,1]", l))
+		}
+		if s.Cacheable < 0 || s.Cacheable > 1 || math.IsNaN(s.Cacheable) {
+			problems = append(problems, fmt.Sprintf("%s: cacheable must be in [0,1]", l))
+		}
+		if s.SplitSyncCost < 0 || math.IsNaN(s.SplitSyncCost) || math.IsInf(s.SplitSyncCost, 0) {
+			problems = append(problems, fmt.Sprintf("%s: split_sync_cost must be finite and >= 0", l))
+		}
+	}
+	if t.CacheHitRate < 0 || t.CacheHitRate > 1 || math.IsNaN(t.CacheHitRate) {
+		problems = append(problems, "cache_hit_rate must be in [0,1]")
+	}
+	if sp := t.Spec; sp != nil {
+		if sp.Acceptance < 0 || sp.Acceptance > 1 || math.IsNaN(sp.Acceptance) {
+			problems = append(problems, "spec: acceptance must be in [0,1]")
+		}
+		if sp.DraftWorkRatio < 0 || math.IsNaN(sp.DraftWorkRatio) || math.IsInf(sp.DraftWorkRatio, 0) {
+			problems = append(problems, "spec: draft_work_ratio must be finite and >= 0")
+		}
+		if sp.DraftFootprint < 0 {
+			problems = append(problems, "spec: negative draft_footprint")
+		}
+		if sp.MaxDepth < 0 {
+			problems = append(problems, "spec: negative max_depth")
+		}
+	}
+	for _, r := range t.Reductions {
+		if r.FootprintScale <= 0 || math.IsNaN(r.FootprintScale) || math.IsInf(r.FootprintScale, 0) {
+			problems = append(problems, fmt.Sprintf("reduction %q: footprint_scale must be finite and > 0", r.Name))
+		}
+		if r.ComputeScale < 0 || math.IsNaN(r.ComputeScale) || math.IsInf(r.ComputeScale, 0) {
+			problems = append(problems, fmt.Sprintf("reduction %q: compute_scale must be finite and >= 0", r.Name))
+		}
+	}
+	return problems
 }
 
 // TotalFootprint is the resident bytes if all stages share one tier.

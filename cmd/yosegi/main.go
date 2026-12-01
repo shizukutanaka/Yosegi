@@ -202,6 +202,9 @@ func runPlanCmd(w io.Writer, args []string) error {
 	if len(t.Stages) == 0 || t.Repeats < 1 {
 		return fmt.Errorf("%s: task needs at least one stage and repeats >= 1", *taskPath)
 	}
+	if problems := t.Validate(); len(problems) > 0 {
+		return fmt.Errorf("%s: invalid task: %s", *taskPath, strings.Join(problems, "; "))
+	}
 	label := m.Name
 	if label == "" {
 		label = *machinePath
