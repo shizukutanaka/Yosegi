@@ -154,3 +154,84 @@ func TestStoreRoundTripAndSignatureFallback(t *testing.T) {
 		t.Fatal("task signature mismatch must miss")
 	}
 }
+
+func writeStoreFile(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "tuned.json")
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestLoadStoreRejectsUnknownTopLevelField(t *testing.T) {
+	path := writeStoreFile(t, `{"records": {}, "bogus_field": 1}`)
+	if _, err := LoadStore(path); err == nil {
+		t.Fatal("unknown top-level field must be rejected")
+	} else if !strings.Contains(err.Error(), "parse tuner store: ") {
+		t.Fatalf("error must carry the parse tuner store prefix, got %v", err)
+	}
+}
+
+func TestLoadStoreRejectsUnknownRecordField(t *testing.T) {
+	path := writeStoreFile(t, `{"records": {"sig": {"machine_signature": "m", "task_signature": "sig", "task_name": "t", "winner_id": "w", "tuned_at": "2024-01-01T00:00:00Z", "winner": {}, "measurements": [], "winner_typo": 1}}}`)
+	if _, err := LoadStore(path); err == nil {
+		t.Fatal("unknown field inside a record must be rejected")
+	} else if !strings.Contains(err.Error(), "parse tuner store: ") {
+		t.Fatalf("error must carry the parse tuner store prefix, got %v", err)
+	}
+}
+
+func TestLoadStoreRejectsTrailingData(t *testing.T) {
+	path := writeStoreFile(t, `{"records": {}} {}`)
+	if _, err := LoadStore(path); err == nil {
+		t.Fatal("trailing data after the JSON value must be rejected")
+	} else if !strings.Contains(err.Error(), "parse tuner store: ") {
+		t.Fatalf("error must carry the parse tuner store prefix, got %v", err)
+	}
+}
+
+func TestLoadStoreAcceptsNullRecords(t *testing.T) {
+	path := writeStoreFile(t, `{"records": null}`)
+	st, err := LoadStore(path)
+	if err != nil {
+		t.Fatalf("records:null must remain valid input: %v", err)
+	}
+	if st.Records == nil || len(st.Records) != 0 {
+		t.Fatalf("records:null must yield an empty records map, got %#v", st.Records)
+	}
+}
+
+func TestStoreSaveLoadRoundTripStrict(t *testing.T) {
+	m, task := machineAndTask()
+	path := filepath.Join(t.TempDir(), "tuned.json")
+	st, err := LoadStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cands := []Candidate{measured(planFor("a", 1), 10)}
+	if w := st.Commit(m, task, cands); w != 0 {
+		t.Fatalf("commit winner: got %d", w)
+	}
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	// Save's own output must survive the strict decoder, "Path" included.
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"Path"`) {
+		t.Fatal("Save output must contain the Path field")
+	}
+	st2, err := LoadStore(path)
+	if err != nil {
+		t.Fatalf("Save output must round-trip through LoadStore: %v", err)
+	}
+	if st2.Path != path {
+		t.Fatalf("Path must be restored, got %q", st2.Path)
+	}
+	if _, ok := st2.Lookup(m, task); !ok {
+		t.Fatal("lookup after strict reload must hit")
+	}
+}
