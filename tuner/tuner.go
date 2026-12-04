@@ -21,6 +21,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"sort"
 	"time"
@@ -122,8 +123,17 @@ func LoadStore(path string) (*Store, error) {
 	if string(bytes.TrimSpace(data)) == "null" {
 		return nil, fmt.Errorf("parse tuner store: top-level null is not valid input")
 	}
-	if err := json.Unmarshal(data, s); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(s); err != nil {
 		return nil, fmt.Errorf("parse tuner store: %w", err)
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return nil, fmt.Errorf("parse tuner store: trailing data after JSON value")
+		}
+		return nil, fmt.Errorf("parse tuner store: trailing data after JSON value: %w", err)
 	}
 	if s.Records == nil {
 		s.Records = map[string]Record{}
