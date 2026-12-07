@@ -1,6 +1,9 @@
 package device
 
-import "testing"
+import (
+	"math"
+	"testing"
+)
 
 func testMachine() Machine {
 	return Machine{
@@ -95,6 +98,45 @@ func TestValidateLinks(t *testing.T) {
 			m.Links = []Link{tc.link}
 			if errs := m.Validate(); len(errs) == 0 {
 				t.Fatalf("invalid link passed validation: %+v", tc.link)
+			}
+		})
+	}
+}
+
+func TestValidateStorage(t *testing.T) {
+	validStorage := Storage{ID: "nvme", ReadBytesSec: 7e9, WriteBytesSec: 5e9, CapacityBytes: 1 << 40}
+	valid := testMachine()
+	valid.Storages = []Storage{validStorage}
+	if errs := valid.Validate(); len(errs) != 0 {
+		t.Fatalf("valid storage rejected: %v", errs)
+	}
+
+	withStorage := func(mut func(*Storage)) []Storage {
+		s := validStorage
+		mut(&s)
+		return []Storage{s}
+	}
+	cases := []struct {
+		name     string
+		storages []Storage
+	}{
+		{name: "duplicate ID", storages: []Storage{validStorage, validStorage}},
+		{name: "zero read bandwidth", storages: withStorage(func(s *Storage) { s.ReadBytesSec = 0 })},
+		{name: "negative read bandwidth", storages: withStorage(func(s *Storage) { s.ReadBytesSec = -1 })},
+		{name: "NaN read bandwidth", storages: withStorage(func(s *Storage) { s.ReadBytesSec = math.NaN() })},
+		{name: "infinite read bandwidth", storages: withStorage(func(s *Storage) { s.ReadBytesSec = math.Inf(1) })},
+		{name: "zero write bandwidth", storages: withStorage(func(s *Storage) { s.WriteBytesSec = 0 })},
+		{name: "negative write bandwidth", storages: withStorage(func(s *Storage) { s.WriteBytesSec = -1 })},
+		{name: "NaN write bandwidth", storages: withStorage(func(s *Storage) { s.WriteBytesSec = math.NaN() })},
+		{name: "infinite write bandwidth", storages: withStorage(func(s *Storage) { s.WriteBytesSec = math.Inf(1) })},
+		{name: "negative capacity", storages: withStorage(func(s *Storage) { s.CapacityBytes = -1 })},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := valid
+			m.Storages = tc.storages
+			if errs := m.Validate(); len(errs) == 0 {
+				t.Fatalf("invalid storage passed validation: %+v", tc.storages)
 			}
 		})
 	}

@@ -305,6 +305,22 @@ func (m *Machine) Validate() []string {
 		}
 		seenMems[mem.ID] = true
 	}
+	seenStorages := map[string]bool{}
+	for _, s := range m.Storages {
+		if seenStorages[s.ID] {
+			problems = append(problems, fmt.Sprintf("duplicate storage ID %q", s.ID))
+		}
+		seenStorages[s.ID] = true
+		if math.IsNaN(s.ReadBytesSec) || math.IsInf(s.ReadBytesSec, 0) || s.ReadBytesSec <= 0 {
+			problems = append(problems, fmt.Sprintf("storage %s: read bandwidth must be finite and > 0", s.ID))
+		}
+		if math.IsNaN(s.WriteBytesSec) || math.IsInf(s.WriteBytesSec, 0) || s.WriteBytesSec <= 0 {
+			problems = append(problems, fmt.Sprintf("storage %s: write bandwidth must be finite and > 0", s.ID))
+		}
+		if s.CapacityBytes < 0 {
+			problems = append(problems, fmt.Sprintf("storage %s: negative capacity", s.ID))
+		}
+	}
 	for _, u := range m.Units {
 		if u.ComputeRate <= 0 {
 			problems = append(problems, fmt.Sprintf("unit %s: compute rate must be > 0", u.ID))
