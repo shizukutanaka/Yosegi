@@ -321,5 +321,19 @@ func (m *Machine) Validate() []string {
 			problems = append(problems, fmt.Sprintf("memory %s: bandwidth must be > 0", mem.ID))
 		}
 	}
+	for _, l := range m.Links {
+		if _, ok := m.memories[l.FromMemory]; !ok {
+			problems = append(problems, fmt.Sprintf("link %s -> %s: unknown source memory domain %q", l.FromMemory, l.ToMemory, l.FromMemory))
+		}
+		if _, ok := m.memories[l.ToMemory]; !ok {
+			problems = append(problems, fmt.Sprintf("link %s -> %s: unknown destination memory domain %q", l.FromMemory, l.ToMemory, l.ToMemory))
+		}
+		if math.IsNaN(l.BandwidthBytesSec) || math.IsInf(l.BandwidthBytesSec, 0) || l.BandwidthBytesSec <= 0 {
+			problems = append(problems, fmt.Sprintf("link %s -> %s: bandwidth must be finite and > 0", l.FromMemory, l.ToMemory))
+		}
+		if math.IsNaN(l.LatencySec) || math.IsInf(l.LatencySec, 0) || l.LatencySec < 0 {
+			problems = append(problems, fmt.Sprintf("link %s -> %s: latency must be finite and >= 0", l.FromMemory, l.ToMemory))
+		}
+	}
 	return problems
 }
