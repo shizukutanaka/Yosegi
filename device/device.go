@@ -249,6 +249,32 @@ type Microbench struct {
 	Source          string  `json:"source,omitempty"`      // harness that produced it
 }
 
+// Validate reports intrinsic problems in one measurement record. A
+// zero rate means "not measured" and leaves the existing machine value
+// untouched; negative or non-finite rates are never valid measurements.
+// Whether UnitID exists is machine-dependent and checked by callers.
+func (r Microbench) Validate() []string {
+	var problems []string
+	label := r.UnitID
+	if label == "" {
+		label = "(empty unit_id)"
+		problems = append(problems, "microbench: empty unit ID")
+	}
+	if math.IsNaN(r.ComputeRate) || math.IsInf(r.ComputeRate, 0) || r.ComputeRate < 0 {
+		problems = append(problems, fmt.Sprintf("microbench %s: compute_rate must be finite and >= 0", label))
+	}
+	if math.IsNaN(r.SustainedRate) || math.IsInf(r.SustainedRate, 0) || r.SustainedRate < 0 {
+		problems = append(problems, fmt.Sprintf("microbench %s: sustained_rate must be finite and >= 0", label))
+	}
+	if math.IsNaN(r.MemoryBandwidth) || math.IsInf(r.MemoryBandwidth, 0) || r.MemoryBandwidth < 0 {
+		problems = append(problems, fmt.Sprintf("microbench %s: memory_bandwidth_bytes_sec must be finite and >= 0", label))
+	}
+	if math.IsNaN(r.StorageRead) || math.IsInf(r.StorageRead, 0) || r.StorageRead < 0 {
+		problems = append(problems, fmt.Sprintf("microbench %s: storage_read_bytes_sec must be finite and >= 0", label))
+	}
+	return problems
+}
+
 // ApplyMicrobench folds measured values into the machine, returning a
 // copy (the receiver is not mutated). Unknown unit IDs are ignored.
 func (m Machine) ApplyMicrobench(results []Microbench) Machine {
@@ -348,20 +374,28 @@ func (m *Machine) Validate() []string {
 		}
 	}
 	seenStorages := map[string]bool{}
-	for _, s := range m.Storages {
+	for i, s := range m.Storages {
 		if seenStorages[s.ID] {
 			problems = append(problems, fmt.Sprintf("duplicate storage ID %q", s.ID))
 		}
 		seenStorages[s.ID] = true
+		label := s.ID
+		if label == "" {
+			label = fmt.Sprintf("#%d", i)
+			problems = append(problems, fmt.Sprintf("storage %s: empty ID", label))
+		}
 		if math.IsNaN(s.ReadBytesSec) || math.IsInf(s.ReadBytesSec, 0) || s.ReadBytesSec <= 0 {
-			problems = append(problems, fmt.Sprintf("storage %s: read bandwidth must be finite and > 0", s.ID))
+			problems = append(problems, fmt.Sprintf("storage %s: read bandwidth must be finite and > 0", label))
 		}
 		if math.IsNaN(s.WriteBytesSec) || math.IsInf(s.WriteBytesSec, 0) || s.WriteBytesSec <= 0 {
-			problems = append(problems, fmt.Sprintf("storage %s: write bandwidth must be finite and > 0", s.ID))
+			problems = append(problems, fmt.Sprintf("storage %s: write bandwidth must be finite and > 0", label))
 		}
 		if s.CapacityBytes < 0 {
-			problems = append(problems, fmt.Sprintf("storage %s: negative capacity", s.ID))
+			problems = append(problems, fmt.Sprintf("storage %s: negative capacity", label))
 		}
+	}
+	if math.IsNaN(m.PowerCapW) || math.IsInf(m.PowerCapW, 0) || m.PowerCapW < 0 {
+		problems = append(problems, "power cap must be finite and >= 0")
 	}
 	for _, l := range m.Links {
 		if _, ok := m.memories[l.FromMemory]; !ok {

@@ -178,12 +178,19 @@ type Task struct {
 	Reductions []Reduction     `json:"reductions,omitempty"`
 }
 
-// Validate reports structural problems (negative values, out-of-range
-// ratios, non-finite numbers). Planning on an invalid task is
+// Validate reports structural problems (missing stages, invalid
+// repeats or kinds, negative values, out-of-range ratios, non-finite
+// numbers). Planning on an invalid task is
 // meaningless, so callers should surface these rather than plan around
 // them — same rule as device.Machine.Validate.
 func (t Task) Validate() []string {
 	var problems []string
+	if len(t.Stages) == 0 {
+		problems = append(problems, "task has no stages")
+	}
+	if t.Repeats < 1 {
+		problems = append(problems, "repeats must be >= 1")
+	}
 	stageLabel := func(i int, s Stage) string {
 		if s.Name != "" {
 			return fmt.Sprintf("stage %q", s.Name)
@@ -218,6 +225,13 @@ func (t Task) Validate() []string {
 		}
 		if s.SplitSyncCost < 0 || math.IsNaN(s.SplitSyncCost) || math.IsInf(s.SplitSyncCost, 0) {
 			problems = append(problems, fmt.Sprintf("%s: split_sync_cost must be finite and >= 0", l))
+		}
+		for _, k := range s.AllowedKinds {
+			switch k {
+			case device.KindCPUPerf, device.KindCPUEff, device.KindCPU, device.KindGPU:
+			default:
+				problems = append(problems, fmt.Sprintf("%s: unknown allowed kind %q", l, k))
+			}
 		}
 	}
 	if t.CacheHitRate < 0 || t.CacheHitRate > 1 || math.IsNaN(t.CacheHitRate) {

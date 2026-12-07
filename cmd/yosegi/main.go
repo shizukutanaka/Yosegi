@@ -185,7 +185,10 @@ func runPlanCmd(w io.Writer, args []string) error {
 		if err := readJSON(*benchPath, &bench); err != nil {
 			return err
 		}
-		for _, r := range bench {
+		for i, r := range bench {
+			if problems := r.Validate(); len(problems) > 0 {
+				return fmt.Errorf("%s: invalid bench record %d: %s", *benchPath, i, strings.Join(problems, "; "))
+			}
 			if _, ok := m.Unit(r.UnitID); !ok {
 				return fmt.Errorf("%s: unknown unit_id %q", *benchPath, r.UnitID)
 			}

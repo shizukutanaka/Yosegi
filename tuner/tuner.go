@@ -22,8 +22,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/shizukutanaka/Yosegi/cost"
@@ -101,6 +103,51 @@ type Record struct {
 	TunedAt          string        `json:"tuned_at"` // RFC3339
 }
 
+// validateRecord reports intrinsic corruption in a persisted record.
+// Signature matching remains Lookup's job; this rejects values that no
+// successful tuning run can have produced (empty IDs, negative rates,
+// unknown measurement states, malformed winning plans).
+func validateRecord(rec Record) []string {
+	var problems []string
+	if rec.MachineSignature == "" {
+		problems = append(problems, "empty machine signature")
+	}
+	if rec.TaskSignature == "" {
+		problems = append(problems, "empty task signature")
+	}
+	if rec.WinnerID == "" {
+		problems = append(problems, "empty winner ID")
+	}
+	for _, problem := range rec.Winner.Validate() {
+		problems = append(problems, "winner: "+problem)
+	}
+	for i, ms := range rec.Measurements {
+		label := ms.PlanID
+		if label == "" {
+			label = fmt.Sprintf("#%d", i)
+			problems = append(problems, fmt.Sprintf("measurement %s: empty plan ID", label))
+		}
+		switch ms.State {
+		case "done", "failed", "skipped":
+		default:
+			problems = append(problems, fmt.Sprintf("measurement %s: unknown state %q", label, ms.State))
+		}
+		if math.IsNaN(ms.Seconds) || math.IsInf(ms.Seconds, 0) || ms.Seconds < 0 {
+			problems = append(problems, fmt.Sprintf("measurement %s: seconds must be finite and >= 0", label))
+		}
+		if math.IsNaN(ms.Throughput) || math.IsInf(ms.Throughput, 0) || ms.Throughput < 0 {
+			problems = append(problems, fmt.Sprintf("measurement %s: throughput must be finite and >= 0", label))
+		}
+		if ms.Acceptance != nil {
+			a := *ms.Acceptance
+			if math.IsNaN(a) || math.IsInf(a, 0) || a < 0 || a > 1 {
+				problems = append(problems, fmt.Sprintf("measurement %s: acceptance must be in [0,1]", label))
+			}
+		}
+	}
+	return problems
+}
+
 // Store is a JSON file of tuning records keyed by task signature.
 type Store struct {
 	Path    string
@@ -137,6 +184,19 @@ func LoadStore(path string) (*Store, error) {
 	}
 	if s.Records == nil {
 		s.Records = map[string]Record{}
+	}
+	keys := make([]string, 0, len(s.Records))
+	for key := range s.Records {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		if key == "" {
+			return nil, fmt.Errorf("parse tuner store: empty record key")
+		}
+		if problems := validateRecord(s.Records[key]); len(problems) > 0 {
+			return nil, fmt.Errorf("parse tuner store: record %q: %s", key, strings.Join(problems, "; "))
+		}
 	}
 	s.Path = path
 	return s, nil

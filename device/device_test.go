@@ -180,6 +180,7 @@ func TestValidateStorage(t *testing.T) {
 		name     string
 		storages []Storage
 	}{
+		{name: "empty ID", storages: withStorage(func(s *Storage) { s.ID = "" })},
 		{name: "duplicate ID", storages: []Storage{validStorage, validStorage}},
 		{name: "zero read bandwidth", storages: withStorage(func(s *Storage) { s.ReadBytesSec = 0 })},
 		{name: "negative read bandwidth", storages: withStorage(func(s *Storage) { s.ReadBytesSec = -1 })},
@@ -197,6 +198,65 @@ func TestValidateStorage(t *testing.T) {
 			m.Storages = tc.storages
 			if errs := m.Validate(); len(errs) == 0 {
 				t.Fatalf("invalid storage passed validation: %+v", tc.storages)
+			}
+		})
+	}
+}
+
+func TestValidatePowerCap(t *testing.T) {
+	valid := testMachine()
+	if errs := valid.Validate(); len(errs) != 0 {
+		t.Fatalf("zero power cap must mean unconstrained: %v", errs)
+	}
+	valid.PowerCapW = 450
+	if errs := valid.Validate(); len(errs) != 0 {
+		t.Fatalf("positive power cap must be valid: %v", errs)
+	}
+	for _, tc := range []struct {
+		name string
+		cap  float64
+	}{
+		{name: "negative", cap: -1},
+		{name: "NaN", cap: math.NaN()},
+		{name: "infinite", cap: math.Inf(1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := testMachine()
+			m.PowerCapW = tc.cap
+			if errs := m.Validate(); len(errs) == 0 {
+				t.Fatalf("invalid power cap passed validation: %v", tc.cap)
+			}
+		})
+	}
+}
+
+func TestValidateMicrobench(t *testing.T) {
+	valid := Microbench{UnitID: "gpu", ComputeRate: 1e12, SustainedRate: 9e11, MemoryBandwidth: 250e9, StorageRead: 3e9}
+	if errs := valid.Validate(); len(errs) != 0 {
+		t.Fatalf("valid microbench rejected: %v", errs)
+	}
+	zero := Microbench{UnitID: "gpu"}
+	if errs := zero.Validate(); len(errs) != 0 {
+		t.Fatalf("zero rates mean unspecified and must be valid: %v", errs)
+	}
+	cases := []struct {
+		name string
+		mut  func(*Microbench)
+	}{
+		{name: "empty unit ID", mut: func(r *Microbench) { r.UnitID = "" }},
+		{name: "negative compute rate", mut: func(r *Microbench) { r.ComputeRate = -1 }},
+		{name: "NaN compute rate", mut: func(r *Microbench) { r.ComputeRate = math.NaN() }},
+		{name: "infinite compute rate", mut: func(r *Microbench) { r.ComputeRate = math.Inf(1) }},
+		{name: "negative sustained rate", mut: func(r *Microbench) { r.SustainedRate = -1 }},
+		{name: "negative memory bandwidth", mut: func(r *Microbench) { r.MemoryBandwidth = -1 }},
+		{name: "negative storage read", mut: func(r *Microbench) { r.StorageRead = -1 }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := valid
+			tc.mut(&r)
+			if errs := r.Validate(); len(errs) == 0 {
+				t.Fatalf("invalid microbench passed validation: %+v", r)
 			}
 		})
 	}
