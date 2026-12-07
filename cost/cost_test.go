@@ -1,6 +1,7 @@
 package cost
 
 import (
+	"math"
 	"strings"
 	"testing"
 
@@ -29,6 +30,50 @@ func oneStage(st workload.Stage) workload.Task {
 
 func whole(unit string) Plan {
 	return Plan{Placements: []Placement{{Units: []string{unit}, Shares: []float64{1}}}}
+}
+
+func TestPlanValidate(t *testing.T) {
+	valid := Plan{Placements: []Placement{{Units: []string{"a", "b"}, Shares: []float64{0.25, 0.75}}}}
+	if problems := valid.Validate(); len(problems) != 0 {
+		t.Fatalf("valid split plan rejected: %v", problems)
+	}
+	missingShare := Plan{Placements: []Placement{{Units: []string{"a"}}}}
+	if problems := missingShare.Validate(); len(problems) != 0 {
+		t.Fatalf("single-unit plan may omit its implicit share: %v", problems)
+	}
+
+	cases := []struct {
+		name string
+		plan Plan
+		want string
+	}{
+		{name: "no placements", plan: Plan{}, want: "no placements"},
+		{name: "no units", plan: Plan{Placements: []Placement{{}}}, want: "no units"},
+		{name: "empty unit ID", plan: Plan{Placements: []Placement{{Units: []string{""}, Shares: []float64{1}}}}, want: "empty unit ID"},
+		{name: "duplicate unit ID", plan: Plan{Placements: []Placement{{Units: []string{"a", "a"}, Shares: []float64{0.5, 0.5}}}}, want: "duplicate unit ID"},
+		{name: "share length mismatch", plan: Plan{Placements: []Placement{{Units: []string{"a", "b"}, Shares: []float64{1}}}}, want: "shares length"},
+		{name: "negative share", plan: Plan{Placements: []Placement{{Units: []string{"a", "b"}, Shares: []float64{-0.5, 1.5}}}}, want: "must be >= 0"},
+		{name: "NaN share", plan: Plan{Placements: []Placement{{Units: []string{"a"}, Shares: []float64{math.NaN()}}}}, want: "must be finite"},
+		{name: "infinite share", plan: Plan{Placements: []Placement{{Units: []string{"a"}, Shares: []float64{math.Inf(1)}}}}, want: "must be finite"},
+		{name: "shares do not sum to one", plan: Plan{Placements: []Placement{{Units: []string{"a", "b"}, Shares: []float64{0.5, 0.4}}}}, want: "sum to 1"},
+		{name: "empty draft unit", plan: Plan{Placements: valid.Placements, Spec: &SpecChoice{Depth: 2}}, want: "empty draft unit ID"},
+		{name: "zero spec depth", plan: Plan{Placements: valid.Placements, Spec: &SpecChoice{Depth: 0, DraftUnit: "a"}}, want: "depth"},
+		{name: "negative spec depth", plan: Plan{Placements: valid.Placements, Spec: &SpecChoice{Depth: -1, DraftUnit: "a"}}, want: "depth"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			problems := tc.plan.Validate()
+			found := false
+			for _, problem := range problems {
+				if strings.Contains(problem, tc.want) {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("missing %q problem in %v", tc.want, problems)
+			}
+		})
+	}
 }
 
 func TestMonotonicityFasterUnitWins(t *testing.T) {

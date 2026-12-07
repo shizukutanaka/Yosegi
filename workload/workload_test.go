@@ -3,6 +3,8 @@ package workload
 import (
 	"strings"
 	"testing"
+
+	"github.com/shizukutanaka/Yosegi/device"
 )
 
 func hasProblem(problems []string, want string) bool {
@@ -57,6 +59,45 @@ func TestValidateOutOfRangeRatios(t *testing.T) {
 	for _, want := range []string{"active_expert_ratio", "cacheable", "cache_hit_rate"} {
 		if !hasProblem(problems, want) {
 			t.Errorf("missing %q problem in %v", want, problems)
+		}
+	}
+}
+
+func TestValidateTaskShape(t *testing.T) {
+	valid := Task{Repeats: 1, Stages: []Stage{{Compute: 1, MemBytes: 1, Footprint: 1}}}
+	if problems := valid.Validate(); len(problems) != 0 {
+		t.Fatalf("valid task shape rejected: %v", problems)
+	}
+	for _, tc := range []struct {
+		name string
+		mut  func(*Task)
+		want string
+	}{
+		{name: "zero stages", mut: func(t *Task) { t.Stages = nil }, want: "no stages"},
+		{name: "zero repeats", mut: func(t *Task) { t.Repeats = 0 }, want: "repeats"},
+		{name: "negative repeats", mut: func(t *Task) { t.Repeats = -2 }, want: "repeats"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task := valid
+			tc.mut(&task)
+			if problems := task.Validate(); !hasProblem(problems, tc.want) {
+				t.Fatalf("missing %q problem in %v", tc.want, problems)
+			}
+		})
+	}
+}
+
+func TestValidateAllowedKinds(t *testing.T) {
+	valid := Task{Repeats: 1, Stages: []Stage{{Name: "s", Compute: 1, MemBytes: 1, Footprint: 1, AllowedKinds: []device.UnitKind{device.KindCPU, device.KindGPU}}}}
+	if problems := valid.Validate(); len(problems) != 0 {
+		t.Fatalf("known allowed kinds rejected: %v", problems)
+	}
+	for _, kind := range []device.UnitKind{"accelerator", ""} {
+		task := valid
+		task.Stages = append([]Stage(nil), valid.Stages...)
+		task.Stages[0].AllowedKinds = []device.UnitKind{device.KindCPU, kind}
+		if problems := task.Validate(); !hasProblem(problems, "unknown allowed kind") {
+			t.Fatalf("unknown allowed kind %q passed validation: %v", kind, problems)
 		}
 	}
 }

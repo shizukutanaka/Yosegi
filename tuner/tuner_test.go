@@ -191,6 +191,44 @@ func TestLoadStoreRejectsTrailingData(t *testing.T) {
 	}
 }
 
+func TestLoadStoreRejectsSemanticallyInvalidRecords(t *testing.T) {
+	valid := `{"records":{"sig":{"machine_signature":"m","task_signature":"sig","task_name":"t","winner_id":"w","winner":{"placements":[{"units":["cpu"],"shares":[1]}]},"measurements":[{"plan_id":"w","seconds":1,"throughput":2,"state":"done","acceptance":0.7}],"tuned_at":"2026-01-01T00:00:00Z"}}}`
+	if st, err := LoadStore(writeStoreFile(t, valid)); err != nil || len(st.Records) != 1 {
+		t.Fatalf("valid record rejected: store=%v err=%v", st, err)
+	}
+
+	cases := []struct {
+		name string
+		old  string
+		new  string
+		want string
+	}{
+		{name: "unknown measurement state", old: `"state":"done"`, new: `"state":"bogus"`, want: "unknown state"},
+		{name: "negative seconds", old: `"seconds":1`, new: `"seconds":-1`, want: "seconds"},
+		{name: "negative throughput", old: `"throughput":2`, new: `"throughput":-2`, want: "throughput"},
+		{name: "acceptance above one", old: `"acceptance":0.7`, new: `"acceptance":1.5`, want: "acceptance"},
+		{name: "empty measurement plan ID", old: `"plan_id":"w"`, new: `"plan_id":""`, want: "empty plan ID"},
+		{name: "empty winner ID", old: `"winner_id":"w"`, new: `"winner_id":""`, want: "empty winner ID"},
+		{name: "empty machine signature", old: `"machine_signature":"m"`, new: `"machine_signature":""`, want: "empty machine signature"},
+		{name: "empty task signature", old: `"task_signature":"sig"`, new: `"task_signature":""`, want: "empty task signature"},
+		{name: "negative winner share", old: `"shares":[1]`, new: `"shares":[-1]`, want: "share 0"},
+		{name: "winner shares do not sum", old: `"shares":[1]`, new: `"shares":[0.5]`, want: "sum to 1"},
+		{name: "empty winner unit", old: `"units":["cpu"]`, new: `"units":[""]`, want: "empty unit ID"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body := strings.Replace(valid, tc.old, tc.new, 1)
+			if body == valid {
+				t.Fatalf("replacement target %q missing", tc.old)
+			}
+			_, err := LoadStore(writeStoreFile(t, body))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want containing %q", err, tc.want)
+			}
+		})
+	}
+}
+
 func TestLoadStoreAcceptsNullRecords(t *testing.T) {
 	path := writeStoreFile(t, `{"records": null}`)
 	st, err := LoadStore(path)

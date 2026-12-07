@@ -104,6 +104,66 @@ func (p Plan) Complexity() int {
 	return c
 }
 
+// Validate reports intrinsic structural problems in a plan. Whether
+// the referenced units and memory tiers exist, and whether the number
+// of placements matches the task, is machine/task-dependent and is
+// checked by cost evaluation instead.
+func (p Plan) Validate() []string {
+	var problems []string
+	if len(p.Placements) == 0 {
+		problems = append(problems, "plan has no placements")
+	}
+	for i, pl := range p.Placements {
+		label := fmt.Sprintf("placement %d", i)
+		if len(pl.Units) == 0 {
+			problems = append(problems, label+": no units")
+		}
+		seen := map[string]bool{}
+		for _, uid := range pl.Units {
+			if uid == "" {
+				problems = append(problems, label+": empty unit ID")
+			}
+			if seen[uid] {
+				problems = append(problems, fmt.Sprintf("%s: duplicate unit ID %q", label, uid))
+			}
+			seen[uid] = true
+		}
+		missingShares := len(pl.Units) == 1 && len(pl.Shares) == 0
+		sharesComplete := len(pl.Shares) == len(pl.Units)
+		if !missingShares && !sharesComplete {
+			problems = append(problems, fmt.Sprintf("%s: shares length %d does not match units length %d", label, len(pl.Shares), len(pl.Units)))
+		}
+		sum := 0.0
+		sharesFinite := true
+		for j, share := range pl.Shares {
+			if math.IsNaN(share) || math.IsInf(share, 0) {
+				problems = append(problems, fmt.Sprintf("%s: share %d must be finite", label, j))
+				sharesFinite = false
+				continue
+			}
+			if share < 0 {
+				problems = append(problems, fmt.Sprintf("%s: share %d must be >= 0", label, j))
+			}
+			sum += share
+		}
+		if missingShares {
+			sum = 1
+		}
+		if sharesComplete && sharesFinite && math.Abs(sum-1) > 1e-6 {
+			problems = append(problems, fmt.Sprintf("%s: shares must sum to 1 (got %.6f)", label, sum))
+		}
+	}
+	if p.Spec != nil {
+		if p.Spec.DraftUnit == "" {
+			problems = append(problems, "spec: empty draft unit ID")
+		}
+		if p.Spec.Depth < 1 {
+			problems = append(problems, "spec: depth must be >= 1")
+		}
+	}
+	return problems
+}
+
 func shareAt(pl Placement, j int) float64 {
 	if j < len(pl.Shares) {
 		return pl.Shares[j]
