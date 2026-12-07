@@ -43,6 +43,56 @@ type Measurement struct {
 	Note       string   `json:"note,omitempty"`
 }
 
+func measurementProblems(ms Measurement, requireUsable bool) []string {
+	var problems []string
+	switch ms.State {
+	case "done", "failed", "skipped":
+	default:
+		problems = append(problems, fmt.Sprintf("unknown state %q", ms.State))
+	}
+	if math.IsNaN(ms.Seconds) || math.IsInf(ms.Seconds, 0) || ms.Seconds < 0 {
+		problems = append(problems, "seconds must be finite and >= 0")
+	}
+	if math.IsNaN(ms.Throughput) || math.IsInf(ms.Throughput, 0) || ms.Throughput < 0 {
+		problems = append(problems, "throughput must be finite and >= 0")
+	}
+	if ms.Acceptance != nil {
+		a := *ms.Acceptance
+		if math.IsNaN(a) || math.IsInf(a, 0) || a < 0 || a > 1 {
+			problems = append(problems, "acceptance must be in [0,1]")
+		}
+	}
+	finitePositive := func(v float64) bool { return v > 0 && !math.IsInf(v, 0) }
+	if requireUsable && ms.State == "done" && !finitePositive(ms.Seconds) && !finitePositive(ms.Throughput) {
+		problems = append(problems, "done measurement must report positive finite seconds or throughput")
+	}
+	return problems
+}
+
+func rejectMeasurement(ms Measurement, problems []string) Measurement {
+	note := "invalid measurement rejected: " + strings.Join(problems, "; ")
+	if ms.Note != "" {
+		note += "; original note: " + ms.Note
+	}
+	return Measurement{PlanID: ms.PlanID, State: "failed", Note: note}
+}
+
+func sanitizeCandidates(cands []Candidate) []Candidate {
+	out := make([]Candidate, len(cands))
+	for i, c := range cands {
+		out[i] = c
+		if c.Measurement == nil {
+			continue
+		}
+		ms := *c.Measurement
+		if problems := measurementProblems(ms, true); len(problems) > 0 {
+			ms = rejectMeasurement(ms, problems)
+		}
+		out[i].Measurement = &ms
+	}
+	return out
+}
+
 // Candidate pairs a plan with its measurement (if any).
 type Candidate struct {
 	Plan        cost.Plan
@@ -68,7 +118,7 @@ func PickWinner(cands []Candidate) int {
 		return 0
 	}
 	for i, c := range cands {
-		if c.Measurement == nil || c.Measurement.State != "done" {
+		if c.Measurement == nil || c.Measurement.State != "done" || len(measurementProblems(*c.Measurement, true)) > 0 {
 			continue
 		}
 		s := score(c)
@@ -127,22 +177,8 @@ func validateRecord(rec Record) []string {
 			label = fmt.Sprintf("#%d", i)
 			problems = append(problems, fmt.Sprintf("measurement %s: empty plan ID", label))
 		}
-		switch ms.State {
-		case "done", "failed", "skipped":
-		default:
-			problems = append(problems, fmt.Sprintf("measurement %s: unknown state %q", label, ms.State))
-		}
-		if math.IsNaN(ms.Seconds) || math.IsInf(ms.Seconds, 0) || ms.Seconds < 0 {
-			problems = append(problems, fmt.Sprintf("measurement %s: seconds must be finite and >= 0", label))
-		}
-		if math.IsNaN(ms.Throughput) || math.IsInf(ms.Throughput, 0) || ms.Throughput < 0 {
-			problems = append(problems, fmt.Sprintf("measurement %s: throughput must be finite and >= 0", label))
-		}
-		if ms.Acceptance != nil {
-			a := *ms.Acceptance
-			if math.IsNaN(a) || math.IsInf(a, 0) || a < 0 || a > 1 {
-				problems = append(problems, fmt.Sprintf("measurement %s: acceptance must be in [0,1]", label))
-			}
+		for _, problem := range measurementProblems(ms, false) {
+			problems = append(problems, fmt.Sprintf("measurement %s: %s", label, problem))
 		}
 	}
 	return problems
@@ -220,6 +256,7 @@ func (s *Store) Save() error {
 // Returns the winning candidate index, or -1 (nothing stored) when
 // no candidate measured successfully.
 func (s *Store) Commit(m *device.Machine, t workload.Task, cands []Candidate) int {
+	cands = sanitizeCandidates(cands)
 	wi := PickWinner(cands)
 	if wi < 0 {
 		return -1
