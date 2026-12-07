@@ -466,21 +466,11 @@ func dpVariants(m *device.Machine, t workload.Task) []cost.Plan {
 		seen[id] = true
 		out = append(out, p)
 		// Find overflowing domains under this plan.
-		used := map[string]int64{}
-		for i, pl := range p.Placements {
-			for j, uid := range pl.Units {
-				u, _ := m.Unit(uid)
-				dom := u.MemoryID
-				if pl.Tier != "" {
-					dom = pl.Tier
-				}
-				used[dom] += int64(float64(t.Stages[i].Footprint) * shareOf(pl, j))
-			}
-		}
+		used := domainUse(m, t, p)
 		steered := false
-		for dom, bytes := range used {
+		for dom, use := range used {
 			mem, _ := m.Memory(dom)
-			if mem.CapacityBytes > 0 && bytes > mem.CapacityBytes {
+			if use.overflow || use.bytes > mem.CapacityBytes {
 				for _, u := range m.Units {
 					if u.MemoryID == dom {
 						if penalty[u.ID] <= 0 {
@@ -655,7 +645,7 @@ func SplitPlacement(m *device.Machine, st workload.Stage, totalFoot int64, subse
 			weights[j] = 1
 		}
 		mem, _ := m.Memory(u.MemoryID)
-		if totalFoot > 0 && mem.CapacityBytes > 0 {
+		if totalFoot > 0 {
 			caps[j] = float64(mem.CapacityBytes) / float64(totalFoot)
 		} else {
 			caps[j] = 1

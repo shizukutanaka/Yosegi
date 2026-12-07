@@ -167,3 +167,28 @@ func TestWholePCAffinityAndBottleneck(t *testing.T) {
 		t.Fatalf("scan bottleneck must be io, got %q", scan.Top[0].Result.Bottleneck)
 	}
 }
+
+func TestHugeFootprintNoFitDoesNotWrap(t *testing.T) {
+	m := &device.Machine{
+		Name:     "tiny-pc",
+		Memories: []device.Memory{{ID: "ram", CapacityBytes: 1 << 30, BandwidthBytesSec: 100e9}},
+		Units:    []device.Unit{{ID: "cpu", Kind: device.KindCPU, ComputeRate: 1e12, MemoryID: "ram"}},
+	}
+	task := workload.Task{Name: "huge", Repeats: 1, Stages: []workload.Stage{
+		{Name: "s1", Compute: 1, Footprint: 5e18},
+		{Name: "s2", Compute: 1, Footprint: 5e18},
+	}}
+	if problems := m.Validate(); len(problems) != 0 {
+		t.Fatalf("machine must be valid: %v", problems)
+	}
+	if problems := task.Validate(); len(problems) != 0 {
+		t.Fatalf("task must be valid: %v", problems)
+	}
+	out := Solve(m, task, Options{TopK: 1})
+	if len(out.Top) != 0 {
+		t.Fatalf("wrapped residency accounting produced a feasible top plan: %+v", out.Top[0])
+	}
+	if out.NoFit == nil || len(out.NoFit.Reasons) == 0 {
+		t.Fatalf("huge valid task must produce an honest no-fit report: %+v", out.NoFit)
+	}
+}
