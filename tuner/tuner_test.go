@@ -1,6 +1,7 @@
 package tuner
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -271,5 +272,97 @@ func TestStoreSaveLoadRoundTripStrict(t *testing.T) {
 	}
 	if _, ok := st2.Lookup(m, task); !ok {
 		t.Fatal("lookup after strict reload must hit")
+	}
+}
+
+type runnerFunc func(m *device.Machine, task workload.Task, p cost.Plan) Measurement
+
+func (f runnerFunc) Measure(m *device.Machine, task workload.Task, p cost.Plan) Measurement {
+	return f(m, task, p)
+}
+
+func TestPickWinnerSkipsCorruptMeasurements(t *testing.T) {
+	valid := measured(planFor("b", 1), 2)
+	corrupt := []struct {
+		name string
+		ms   Measurement
+	}{
+		{name: "NaN throughput", ms: Measurement{State: "done", Throughput: math.NaN()}},
+		{name: "infinite throughput", ms: Measurement{State: "done", Throughput: math.Inf(1)}},
+		{name: "negative throughput", ms: Measurement{State: "done", Throughput: -1}},
+		{name: "negative seconds", ms: Measurement{State: "done", Seconds: -1}},
+		{name: "no usable time or rate", ms: Measurement{State: "done"}},
+	}
+	for _, tc := range corrupt {
+		t.Run(tc.name, func(t *testing.T) {
+			bad := Candidate{Plan: planFor("a", 1), Measurement: &tc.ms}
+			if got := PickWinner([]Candidate{bad, valid}); got != 1 {
+				t.Fatalf("corrupt measurement must not win, got %d", got)
+			}
+		})
+	}
+
+	secondsOnly := Candidate{Plan: planFor("a", 1), Measurement: &Measurement{State: "done", Seconds: 0.25}}
+	if got := PickWinner([]Candidate{secondsOnly, valid}); got != 0 {
+		t.Fatalf("seconds-only measurement must remain valid, got %d", got)
+	}
+}
+
+func TestTuneRejectsCorruptMeasurementsAtEntry(t *testing.T) {
+	badAcceptance := math.NaN()
+	cases := []struct {
+		name string
+		ms   Measurement
+		want string
+	}{
+		{name: "infinite throughput", ms: Measurement{State: "done", Throughput: math.Inf(1)}, want: "throughput must be finite"},
+		{name: "NaN seconds", ms: Measurement{State: "done", Seconds: math.NaN(), Throughput: 10}, want: "seconds must be finite"},
+		{name: "negative throughput", ms: Measurement{State: "done", Throughput: -1}, want: "throughput must be finite"},
+		{name: "no usable time or rate", ms: Measurement{State: "done"}, want: "positive finite seconds or throughput"},
+		{name: "unknown state", ms: Measurement{State: "bogus", Throughput: 10}, want: "unknown state"},
+		{name: "invalid acceptance", ms: Measurement{State: "done", Throughput: 10, Acceptance: &badAcceptance}, want: "acceptance must be in [0,1]"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m, task := machineAndTask()
+			plans := []cost.Plan{planFor("a", 1), planFor("b", 1)}
+			path := filepath.Join(t.TempDir(), "tuned.json")
+			st, err := LoadStore(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			runner := runnerFunc(func(_ *device.Machine, _ workload.Task, p cost.Plan) Measurement {
+				if p.ID() == plans[0].ID() {
+					return tc.ms
+				}
+				return Measurement{State: "done", Throughput: 2}
+			})
+			rec, wi := Tune(st, runner, m, task, plans)
+			if wi != 1 {
+				t.Fatalf("valid candidate must win after corrupt measurement is rejected, got %d", wi)
+			}
+			if rec.WinnerID != plans[1].ID() {
+				t.Fatalf("winner ID = %q, want %q", rec.WinnerID, plans[1].ID())
+			}
+			if len(rec.Measurements) != 2 {
+				t.Fatalf("measurement count = %d, want 2", len(rec.Measurements))
+			}
+			bad := rec.Measurements[0]
+			if bad.State != "failed" {
+				t.Fatalf("corrupt measurement state = %q, want failed", bad.State)
+			}
+			if !strings.Contains(bad.Note, "invalid measurement rejected") || !strings.Contains(bad.Note, tc.want) {
+				t.Fatalf("rejection note %q must contain the reason %q", bad.Note, tc.want)
+			}
+			if bad.Seconds != 0 || bad.Throughput != 0 || bad.Acceptance != nil {
+				t.Fatalf("corrupt numeric fields must be cleared before persistence, got %#v", bad)
+			}
+			if err := st.Save(); err != nil {
+				t.Fatalf("rejected measurement must remain persistable: %v", err)
+			}
+			if _, err := LoadStore(path); err != nil {
+				t.Fatalf("saved record must pass strict reload: %v", err)
+			}
+		})
 	}
 }
