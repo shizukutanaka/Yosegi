@@ -70,6 +70,36 @@ func TestEffectiveRateThermalBlend(t *testing.T) {
 	}
 }
 
+func TestValidateLinks(t *testing.T) {
+	valid := testMachine()
+	valid.Memories = append(valid.Memories, Memory{ID: "ram", CapacityBytes: 16 << 30, BandwidthBytesSec: 45e9})
+	valid.Links = []Link{{FromMemory: "vram", ToMemory: "ram", BandwidthBytesSec: 25e9, LatencySec: 2e-6}}
+	if errs := valid.Validate(); len(errs) != 0 {
+		t.Fatalf("valid link rejected: %v", errs)
+	}
+
+	cases := []struct {
+		name string
+		link Link
+	}{
+		{name: "unknown source", link: Link{FromMemory: "vram-typo", ToMemory: "ram", BandwidthBytesSec: 25e9}},
+		{name: "unknown destination", link: Link{FromMemory: "vram", ToMemory: "ram-typo", BandwidthBytesSec: 25e9}},
+		{name: "both endpoints unknown", link: Link{FromMemory: "vram-typo", ToMemory: "ram-typo", BandwidthBytesSec: 25e9}},
+		{name: "zero bandwidth", link: Link{FromMemory: "vram", ToMemory: "ram", BandwidthBytesSec: 0}},
+		{name: "negative bandwidth", link: Link{FromMemory: "vram", ToMemory: "ram", BandwidthBytesSec: -5e9}},
+		{name: "negative latency", link: Link{FromMemory: "vram", ToMemory: "ram", BandwidthBytesSec: 25e9, LatencySec: -1}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := valid
+			m.Links = []Link{tc.link}
+			if errs := m.Validate(); len(errs) == 0 {
+				t.Fatalf("invalid link passed validation: %+v", tc.link)
+			}
+		})
+	}
+}
+
 func TestValidate(t *testing.T) {
 	m := testMachine()
 	m.Units = append(m.Units, Unit{ID: "gpu", Kind: KindGPU, ComputeRate: 1, MemoryID: "vram"})
