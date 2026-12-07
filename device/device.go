@@ -292,18 +292,60 @@ func (m *Machine) Validate() []string {
 	m.index()
 	var problems []string
 	seenUnits := map[string]bool{}
-	for _, u := range m.Units {
+	for i, u := range m.Units {
 		if seenUnits[u.ID] {
 			problems = append(problems, fmt.Sprintf("duplicate unit ID %q", u.ID))
 		}
 		seenUnits[u.ID] = true
+		label := u.ID
+		if label == "" {
+			label = fmt.Sprintf("#%d", i)
+			problems = append(problems, fmt.Sprintf("unit %s: empty ID", label))
+		}
+		switch u.Kind {
+		case KindCPUPerf, KindCPUEff, KindCPU, KindGPU:
+		default:
+			problems = append(problems, fmt.Sprintf("unit %s: unknown kind %q", label, u.Kind))
+		}
+		if math.IsNaN(u.ComputeRate) || math.IsInf(u.ComputeRate, 0) || u.ComputeRate <= 0 {
+			problems = append(problems, fmt.Sprintf("unit %s: compute rate must be finite and > 0", label))
+		}
+		if math.IsNaN(u.SustainedRate) || math.IsInf(u.SustainedRate, 0) || u.SustainedRate < 0 {
+			problems = append(problems, fmt.Sprintf("unit %s: sustained rate must be finite and >= 0", label))
+		}
+		if math.IsNaN(u.ThermalTauSec) || math.IsInf(u.ThermalTauSec, 0) || u.ThermalTauSec < 0 {
+			problems = append(problems, fmt.Sprintf("unit %s: thermal tau must be finite and >= 0", label))
+		}
+		if math.IsNaN(u.PowerActiveW) || math.IsInf(u.PowerActiveW, 0) || u.PowerActiveW < 0 {
+			problems = append(problems, fmt.Sprintf("unit %s: active power must be finite and >= 0", label))
+		}
+		if math.IsNaN(u.PowerIdleW) || math.IsInf(u.PowerIdleW, 0) || u.PowerIdleW < 0 {
+			problems = append(problems, fmt.Sprintf("unit %s: idle power must be finite and >= 0", label))
+		}
+		if _, ok := m.memories[u.MemoryID]; !ok {
+			problems = append(problems, fmt.Sprintf("unit %s: unknown memory domain %q", label, u.MemoryID))
+		}
 	}
 	seenMems := map[string]bool{}
-	for _, mem := range m.Memories {
+	for i, mem := range m.Memories {
 		if seenMems[mem.ID] {
 			problems = append(problems, fmt.Sprintf("duplicate memory ID %q", mem.ID))
 		}
 		seenMems[mem.ID] = true
+		label := mem.ID
+		if label == "" {
+			label = fmt.Sprintf("#%d", i)
+			problems = append(problems, fmt.Sprintf("memory %s: empty ID", label))
+		}
+		if mem.CapacityBytes < 0 {
+			problems = append(problems, fmt.Sprintf("memory %s: negative capacity", label))
+		}
+		if math.IsNaN(mem.BandwidthBytesSec) || math.IsInf(mem.BandwidthBytesSec, 0) || mem.BandwidthBytesSec <= 0 {
+			problems = append(problems, fmt.Sprintf("memory %s: bandwidth must be finite and > 0", label))
+		}
+		if math.IsNaN(mem.LatencySec) || math.IsInf(mem.LatencySec, 0) || mem.LatencySec < 0 {
+			problems = append(problems, fmt.Sprintf("memory %s: latency must be finite and >= 0", label))
+		}
 	}
 	seenStorages := map[string]bool{}
 	for _, s := range m.Storages {
@@ -319,22 +361,6 @@ func (m *Machine) Validate() []string {
 		}
 		if s.CapacityBytes < 0 {
 			problems = append(problems, fmt.Sprintf("storage %s: negative capacity", s.ID))
-		}
-	}
-	for _, u := range m.Units {
-		if u.ComputeRate <= 0 {
-			problems = append(problems, fmt.Sprintf("unit %s: compute rate must be > 0", u.ID))
-		}
-		if _, ok := m.memories[u.MemoryID]; !ok {
-			problems = append(problems, fmt.Sprintf("unit %s: unknown memory domain %q", u.ID, u.MemoryID))
-		}
-	}
-	for _, mem := range m.Memories {
-		if mem.CapacityBytes < 0 {
-			problems = append(problems, fmt.Sprintf("memory %s: negative capacity", mem.ID))
-		}
-		if mem.BandwidthBytesSec <= 0 {
-			problems = append(problems, fmt.Sprintf("memory %s: bandwidth must be > 0", mem.ID))
 		}
 	}
 	for _, l := range m.Links {

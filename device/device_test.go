@@ -73,6 +73,66 @@ func TestEffectiveRateThermalBlend(t *testing.T) {
 	}
 }
 
+func TestValidateUnits(t *testing.T) {
+	cases := []struct {
+		name string
+		mut  func(*Machine)
+	}{
+		{name: "empty ID", mut: func(m *Machine) { m.Units[0].ID = "" }},
+		{name: "empty kind", mut: func(m *Machine) { m.Units[0].Kind = "" }},
+		{name: "unknown kind", mut: func(m *Machine) { m.Units[0].Kind = "accelerator" }},
+		{name: "zero compute rate", mut: func(m *Machine) { m.Units[0].ComputeRate = 0 }},
+		{name: "negative compute rate", mut: func(m *Machine) { m.Units[0].ComputeRate = -1 }},
+		{name: "NaN compute rate", mut: func(m *Machine) { m.Units[0].ComputeRate = math.NaN() }},
+		{name: "infinite compute rate", mut: func(m *Machine) { m.Units[0].ComputeRate = math.Inf(1) }},
+		{name: "negative sustained rate", mut: func(m *Machine) { m.Units[0].SustainedRate = -1 }},
+		{name: "NaN sustained rate", mut: func(m *Machine) { m.Units[0].SustainedRate = math.NaN() }},
+		{name: "infinite sustained rate", mut: func(m *Machine) { m.Units[0].SustainedRate = math.Inf(1) }},
+		{name: "negative thermal tau", mut: func(m *Machine) { m.Units[0].ThermalTauSec = -1 }},
+		{name: "NaN thermal tau", mut: func(m *Machine) { m.Units[0].ThermalTauSec = math.NaN() }},
+		{name: "infinite thermal tau", mut: func(m *Machine) { m.Units[0].ThermalTauSec = math.Inf(1) }},
+		{name: "negative active power", mut: func(m *Machine) { m.Units[0].PowerActiveW = -1 }},
+		{name: "NaN active power", mut: func(m *Machine) { m.Units[0].PowerActiveW = math.NaN() }},
+		{name: "negative idle power", mut: func(m *Machine) { m.Units[0].PowerIdleW = -1 }},
+		{name: "NaN idle power", mut: func(m *Machine) { m.Units[0].PowerIdleW = math.NaN() }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := testMachine()
+			tc.mut(&m)
+			if errs := m.Validate(); len(errs) == 0 {
+				t.Fatalf("invalid unit passed validation: %+v", m.Units[0])
+			}
+		})
+	}
+}
+
+func TestValidateMemories(t *testing.T) {
+	cases := []struct {
+		name string
+		mut  func(*Machine)
+	}{
+		{name: "empty ID", mut: func(m *Machine) { m.Memories[0].ID = ""; m.Units[0].MemoryID = "" }},
+		{name: "negative capacity", mut: func(m *Machine) { m.Memories[0].CapacityBytes = -1 }},
+		{name: "zero bandwidth", mut: func(m *Machine) { m.Memories[0].BandwidthBytesSec = 0 }},
+		{name: "negative bandwidth", mut: func(m *Machine) { m.Memories[0].BandwidthBytesSec = -1 }},
+		{name: "NaN bandwidth", mut: func(m *Machine) { m.Memories[0].BandwidthBytesSec = math.NaN() }},
+		{name: "infinite bandwidth", mut: func(m *Machine) { m.Memories[0].BandwidthBytesSec = math.Inf(1) }},
+		{name: "negative latency", mut: func(m *Machine) { m.Memories[0].LatencySec = -1 }},
+		{name: "NaN latency", mut: func(m *Machine) { m.Memories[0].LatencySec = math.NaN() }},
+		{name: "infinite latency", mut: func(m *Machine) { m.Memories[0].LatencySec = math.Inf(1) }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := testMachine()
+			tc.mut(&m)
+			if errs := m.Validate(); len(errs) == 0 {
+				t.Fatalf("invalid memory passed validation: %+v", m.Memories[0])
+			}
+		})
+	}
+}
+
 func TestValidateLinks(t *testing.T) {
 	valid := testMachine()
 	valid.Memories = append(valid.Memories, Memory{ID: "ram", CapacityBytes: 16 << 30, BandwidthBytesSec: 45e9})
