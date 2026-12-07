@@ -18,31 +18,79 @@ import (
 
 // domainUse mirrors cost.Evaluate's residency accounting: dense
 // shares live on each unit's home domain, expert shares on the tier.
-func domainUse(m *device.Machine, t workload.Task, p cost.Plan) map[string]int64 {
-	used := map[string]int64{}
+type domainUsage struct {
+	bytes    int64
+	overflow bool
+}
+
+func addDomainUsage(used map[string]domainUsage, domain string, bytes int64) {
+	if bytes <= 0 {
+		return
+	}
+	u := used[domain]
+	if u.overflow {
+		return
+	}
+	if u.bytes > math.MaxInt64-bytes {
+		u.bytes = math.MaxInt64
+		u.overflow = true
+	} else {
+		u.bytes += bytes
+	}
+	used[domain] = u
+}
+
+func sharedResidentBytes(bytes int64, share float64) int64 {
+	if bytes <= 0 || share <= 0 {
+		return 0
+	}
+	if share >= 1 {
+		return bytes
+	}
+	scaled := math.Ceil(float64(bytes) * share)
+	if scaled >= float64(math.MaxInt64) {
+		return math.MaxInt64
+	}
+	return int64(scaled)
+}
+
+func domainUse(m *device.Machine, t workload.Task, p cost.Plan) map[string]domainUsage {
+	used := map[string]domainUsage{}
 	for i, pl := range p.Placements {
 		st := t.Stages[i]
 		dense := st.Footprint - st.ExpertBytes
 		if dense < 0 {
 			dense = 0
 		}
+		denseShares := map[string]float64{}
+		expertShares := map[string]float64{}
 		for j, uid := range pl.Units {
 			u, _ := m.Unit(uid)
-			used[u.MemoryID] += int64(float64(dense) * shareOf(pl, j))
 			tier := pl.Tier
 			if tier == "" {
 				tier = u.MemoryID
 			}
-			used[tier] += int64(float64(st.ExpertBytes) * shareOf(pl, j))
+			expertTier := pl.ExpertTier
+			if expertTier == "" {
+				expertTier = tier
+			}
+			denseShares[tier] += shareOf(pl, j)
+			expertShares[expertTier] += shareOf(pl, j)
+		}
+		for domain, share := range denseShares {
+			addDomainUsage(used, domain, sharedResidentBytes(dense, share))
+		}
+		for domain, share := range expertShares {
+			addDomainUsage(used, domain, sharedResidentBytes(st.ExpertBytes, share))
 		}
 	}
 	return used
 }
 
-func overflowDomain(m *device.Machine, used map[string]int64) (string, bool) {
-	for dom, bytes := range used {
+func overflowDomain(m *device.Machine, used map[string]domainUsage) (string, bool) {
+	for dom, use := range used {
 		mem, _ := m.Memory(dom)
-		if mem.CapacityBytes > 0 && bytes > mem.CapacityBytes {
+		if use.overflow || use.bytes > mem.CapacityBytes {
 			return dom, true
 		}
 	}
@@ -95,7 +143,8 @@ func repair(m *device.Machine, t workload.Task, p cost.Plan) (cost.Plan, bool) {
 				}
 				// Target domain must have room for the whole stage.
 				mem, _ := m.Memory(u.MemoryID)
-				if mem.CapacityBytes > 0 && used[u.MemoryID]+st.Footprint > mem.CapacityBytes {
+				use := used[u.MemoryID]
+				if use.overflow || st.Footprint > mem.CapacityBytes-use.bytes {
 					continue
 				}
 				c := stageTimeOn(m, st, u) - curTime

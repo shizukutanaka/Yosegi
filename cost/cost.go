@@ -248,6 +248,20 @@ func Evaluate(m *device.Machine, t workload.Task, p Plan) Result {
 	return r
 }
 
+func residentBytes(bytes int64, share float64) int64 {
+	if bytes <= 0 || share <= 0 {
+		return 0
+	}
+	if share >= 1 {
+		return bytes
+	}
+	scaled := math.Ceil(float64(bytes) * share)
+	if scaled >= float64(math.MaxInt64) {
+		return math.MaxInt64
+	}
+	return int64(scaled)
+}
+
 func evaluate(m *device.Machine, t workload.Task, p Plan, horizon float64) Result {
 	var res Result
 	if len(p.Placements) != len(t.Stages) {
@@ -255,11 +269,26 @@ func evaluate(m *device.Machine, t workload.Task, p Plan, horizon float64) Resul
 		return res
 	}
 	// --- feasibility: resident footprints per memory domain ---
-	used := map[string]int64{}
+	type domainUse struct {
+		bytes    int64
+		overflow bool
+	}
+	used := map[string]domainUse{}
 	charge := func(domain string, bytes int64) {
-		if bytes > 0 {
-			used[domain] += bytes
+		if bytes <= 0 {
+			return
 		}
+		u := used[domain]
+		if u.overflow {
+			return
+		}
+		if u.bytes > math.MaxInt64-bytes {
+			u.bytes = math.MaxInt64
+			u.overflow = true
+		} else {
+			u.bytes += bytes
+		}
+		used[domain] = u
 	}
 	for i, pl := range p.Placements {
 		st := t.Stages[i]
@@ -273,10 +302,18 @@ func evaluate(m *device.Machine, t workload.Task, p Plan, horizon float64) Resul
 		if dense < 0 {
 			dense = 0
 		}
+		denseShares := map[string]float64{}
+		expertShares := map[string]float64{}
 		for j, uid := range pl.Units {
 			sh := shareAt(pl, j)
-			charge(homeDomain(m, pl, uid), int64(float64(dense)*sh))
-			charge(expertDomain(m, pl, uid), int64(float64(st.ExpertBytes)*sh))
+			denseShares[homeDomain(m, pl, uid)] += sh
+			expertShares[expertDomain(m, pl, uid)] += sh
+		}
+		for domain, sh := range denseShares {
+			charge(domain, residentBytes(dense, sh))
+		}
+		for domain, sh := range expertShares {
+			charge(domain, residentBytes(st.ExpertBytes, sh))
 		}
 	}
 	if p.Spec != nil && t.Spec != nil {
@@ -286,16 +323,16 @@ func evaluate(m *device.Machine, t workload.Task, p Plan, horizon float64) Resul
 			res.Reasons = append(res.Reasons, "spec draft unit "+p.Spec.DraftUnit+" not in machine")
 		}
 	}
-	for domain, bytes := range used {
+	for domain, use := range used {
 		mem, ok := m.Memory(domain)
 		if !ok {
 			res.Reasons = append(res.Reasons, "unknown memory domain "+domain)
 			continue
 		}
-		if mem.CapacityBytes > 0 && bytes > mem.CapacityBytes {
+		if use.overflow || use.bytes > mem.CapacityBytes {
 			res.Reasons = append(res.Reasons, fmt.Sprintf(
 				"memory domain %s over capacity: needs %.2f GiB, has %.2f GiB",
-				domain, gib(bytes), gib(mem.CapacityBytes)))
+				domain, gib(use.bytes), gib(mem.CapacityBytes)))
 		}
 	}
 

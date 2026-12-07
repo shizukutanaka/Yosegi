@@ -210,3 +210,88 @@ func TestInterferenceSharedBandwidth(t *testing.T) {
 			same.Adjusted[0].TotalTime, diff.Adjusted[0].TotalTime)
 	}
 }
+
+func TestResidentAccountingOverflowAndRounding(t *testing.T) {
+	t.Run("footprint sum overflow", func(t *testing.T) {
+		m := &device.Machine{
+			Name:     "t",
+			Memories: []device.Memory{{ID: "v", CapacityBytes: 1 << 30, BandwidthBytesSec: 100e9}},
+			Units:    []device.Unit{{ID: "u", Kind: device.KindGPU, ComputeRate: 1e12, MemoryID: "v"}},
+		}
+		task := workload.Task{Name: "huge", Repeats: 1, Stages: []workload.Stage{
+			{Name: "s1", Compute: 1, Footprint: 5e18},
+			{Name: "s2", Compute: 1, Footprint: 5e18},
+		}}
+		if problems := m.Validate(); len(problems) != 0 {
+			t.Fatalf("machine must be valid: %v", problems)
+		}
+		if problems := task.Validate(); len(problems) != 0 {
+			t.Fatalf("task must be valid: %v", problems)
+		}
+		plan := Plan{Placements: []Placement{
+			{Units: []string{"u"}, Shares: []float64{1}},
+			{Units: []string{"u"}, Shares: []float64{1}},
+		}}
+		r := Evaluate(m, task, plan)
+		if r.Feasible {
+			t.Fatal("resident footprint sum beyond int64 must not wrap and become feasible")
+		}
+		if !strings.Contains(strings.Join(r.Reasons, " "), "over capacity") {
+			t.Fatalf("overflowing footprint must be reported as over capacity, got %v", r.Reasons)
+		}
+	})
+
+	t.Run("single maximum footprint", func(t *testing.T) {
+		m := &device.Machine{
+			Name:     "t",
+			Memories: []device.Memory{{ID: "v", CapacityBytes: 1 << 30, BandwidthBytesSec: 100e9}},
+			Units:    []device.Unit{{ID: "u", Kind: device.KindGPU, ComputeRate: 1e12, MemoryID: "v"}},
+		}
+		task := oneStage(workload.Stage{Compute: 1, Footprint: math.MaxInt64})
+		r := Evaluate(m, task, whole("u"))
+		if r.Feasible {
+			t.Fatal("MaxInt64 footprint must not convert negative and become feasible")
+		}
+	})
+
+	t.Run("fractional split shares do not round away", func(t *testing.T) {
+		m := &device.Machine{
+			Name:     "t",
+			Memories: []device.Memory{{ID: "v", CapacityBytes: 1, BandwidthBytesSec: 100e9}},
+			Units: []device.Unit{
+				{ID: "u1", Kind: device.KindCPU, ComputeRate: 1e12, MemoryID: "v"},
+				{ID: "u2", Kind: device.KindCPU, ComputeRate: 1e12, MemoryID: "v"},
+			},
+		}
+		task := workload.Task{Name: "tiny", Repeats: 1, Stages: []workload.Stage{
+			{Name: "s1", Compute: 1, Footprint: 1, Splittable: true},
+			{Name: "s2", Compute: 1, Footprint: 1, Splittable: true},
+		}}
+		plan := Plan{Placements: []Placement{
+			{Units: []string{"u1", "u2"}, Shares: []float64{0.5, 0.5}},
+			{Units: []string{"u1", "u2"}, Shares: []float64{0.5, 0.5}},
+		}}
+		if problems := task.Validate(); len(problems) != 0 {
+			t.Fatalf("task must be valid: %v", problems)
+		}
+		r := Evaluate(m, task, plan)
+		if r.Feasible {
+			t.Fatal("two 1-byte stages must not round down to zero resident bytes")
+		}
+	})
+
+	t.Run("zero capacity is not unlimited", func(t *testing.T) {
+		m := &device.Machine{
+			Name:     "t",
+			Memories: []device.Memory{{ID: "v", CapacityBytes: 0, BandwidthBytesSec: 100e9}},
+			Units:    []device.Unit{{ID: "u", Kind: device.KindGPU, ComputeRate: 1e12, MemoryID: "v"}},
+		}
+		task := oneStage(workload.Stage{Compute: 1, Footprint: 1})
+		if problems := m.Validate(); len(problems) != 0 {
+			t.Fatalf("machine must be valid: %v", problems)
+		}
+		if r := Evaluate(m, task, whole("u")); r.Feasible {
+			t.Fatal("a zero-capacity memory domain must not accept resident bytes")
+		}
+	})
+}
