@@ -397,7 +397,16 @@ func (m *Machine) Validate() []string {
 	if math.IsNaN(m.PowerCapW) || math.IsInf(m.PowerCapW, 0) || m.PowerCapW < 0 {
 		problems = append(problems, "power cap must be finite and >= 0")
 	}
+	seenLinks := map[[2]string]bool{}
 	for _, l := range m.Links {
+		pair := [2]string{l.FromMemory, l.ToMemory}
+		if pair[0] > pair[1] {
+			pair[0], pair[1] = pair[1], pair[0]
+		}
+		if seenLinks[pair] {
+			problems = append(problems, fmt.Sprintf("link %s -> %s: duplicate link for memory pair %q <-> %q", l.FromMemory, l.ToMemory, pair[0], pair[1]))
+		}
+		seenLinks[pair] = true
 		if _, ok := m.memories[l.FromMemory]; !ok {
 			problems = append(problems, fmt.Sprintf("link %s -> %s: unknown source memory domain %q", l.FromMemory, l.ToMemory, l.FromMemory))
 		}
