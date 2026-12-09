@@ -318,3 +318,63 @@ func TestValidate(t *testing.T) {
 		t.Fatalf("valid machine rejected: %v", errs)
 	}
 }
+
+func linkedMachine() Machine {
+	return Machine{
+		Name: "linked",
+		Memories: []Memory{
+			{ID: "a", CapacityBytes: 1 << 30, BandwidthBytesSec: 100e9},
+			{ID: "b", CapacityBytes: 1 << 30, BandwidthBytesSec: 100e9},
+			{ID: "c", CapacityBytes: 1 << 30, BandwidthBytesSec: 100e9},
+		},
+		Links: []Link{
+			{FromMemory: "a", ToMemory: "b", BandwidthBytesSec: 20e9, LatencySec: 1e-6},
+		},
+	}
+}
+
+// The index caches pointers into the slices and rebuilds when a slice
+// length disagrees. Links must take part in that check: a copied
+// Machine whose Links alone grew or shrank used to keep serving the
+// previous machine's transfers.
+func TestIndexRebuildsWhenLinksChange(t *testing.T) {
+	m := linkedMachine()
+	if bw, _ := m.Transfer("a", "b"); bw != 20e9 {
+		t.Fatalf("baseline transfer must use the link: %v", bw)
+	}
+
+	added := m
+	added.Links = append(append([]Link(nil), m.Links...),
+		Link{FromMemory: "b", ToMemory: "c", BandwidthBytesSec: 33e9})
+	if bw, _ := added.Transfer("b", "c"); bw != 33e9 {
+		t.Fatalf("added link must be served, got fallback/other: %v", bw)
+	}
+	if bw, _ := added.Transfer("c", "b"); bw != 33e9 {
+		t.Fatalf("added link must be served in reverse too: %v", bw)
+	}
+	if bw, _ := added.Transfer("a", "b"); bw != 20e9 {
+		t.Fatalf("original link must survive the rebuild: %v", bw)
+	}
+
+	removed := m
+	removed.Links = nil
+	if bw, _ := removed.Transfer("a", "b"); bw != DefaultLinkRate {
+		t.Fatalf("removed link must fall back to the default rate: %v", bw)
+	}
+}
+
+// Like Units and Memories, a link edited in place on the indexed
+// slice must be reflected in transfers (the maps hold pointers, not
+// copies).
+func TestIndexSeesInPlaceLinkEdit(t *testing.T) {
+	m := linkedMachine()
+	if bw, _ := m.Transfer("a", "b"); bw != 20e9 {
+		t.Fatalf("baseline transfer must use the link: %v", bw)
+	}
+	m.Links[0].BandwidthBytesSec = 55e9
+	m.Links[0].LatencySec = 2e-6
+	bw, lat := m.Transfer("a", "b")
+	if bw != 55e9 || lat != 2e-6 {
+		t.Fatalf("in-place link edit must be served: bw=%v lat=%v", bw, lat)
+	}
+}

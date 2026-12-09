@@ -120,15 +120,16 @@ type Machine struct {
 
 	units    map[string]*Unit
 	memories map[string]*Memory
-	links    map[[2]string]Link
+	links    map[[2]string]*Link
 }
 
 func (m *Machine) index() {
 	// The maps cache pointers into the slices. A copied Machine whose
 	// slices were then extended (the natural way to model "same PC,
 	// one more device") must not keep serving the stale index, so
-	// rebuild whenever the lengths disagree.
-	if m.units != nil && len(m.units) == len(m.Units) && len(m.memories) == len(m.Memories) {
+	// rebuild whenever the lengths disagree. The links map holds both
+	// directions of every link, hence the factor of two.
+	if m.units != nil && len(m.units) == len(m.Units) && len(m.memories) == len(m.Memories) && len(m.links) == 2*len(m.Links) {
 		return
 	}
 	m.units = map[string]*Unit{}
@@ -139,8 +140,9 @@ func (m *Machine) index() {
 	for i := range m.Memories {
 		m.memories[m.Memories[i].ID] = &m.Memories[i]
 	}
-	m.links = map[[2]string]Link{}
-	for _, l := range m.Links {
+	m.links = map[[2]string]*Link{}
+	for i := range m.Links {
+		l := &m.Links[i]
 		m.links[[2]string{l.FromMemory, l.ToMemory}] = l
 		m.links[[2]string{l.ToMemory, l.FromMemory}] = l
 	}
