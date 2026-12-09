@@ -141,6 +141,46 @@ func TestValidateLinks(t *testing.T) {
 		t.Fatalf("valid link rejected: %v", errs)
 	}
 
+	distinctPairs := testMachine()
+	distinctPairs.Memories = append(distinctPairs.Memories,
+		Memory{ID: "ram", CapacityBytes: 16 << 30, BandwidthBytesSec: 45e9},
+		Memory{ID: "vram2", CapacityBytes: 8 << 30, BandwidthBytesSec: 200e9},
+	)
+	distinctPairs.Links = []Link{
+		{FromMemory: "vram", ToMemory: "ram", BandwidthBytesSec: 25e9, LatencySec: 2e-6},
+		{FromMemory: "vram2", ToMemory: "ram", BandwidthBytesSec: 12e9, LatencySec: 2e-6},
+	}
+	if errs := distinctPairs.Validate(); len(errs) != 0 {
+		t.Fatalf("distinct memory pairs rejected: %v", errs)
+	}
+
+	duplicateCases := []struct {
+		name  string
+		links []Link
+	}{
+		{name: "same direction", links: []Link{
+			{FromMemory: "vram", ToMemory: "ram", BandwidthBytesSec: 25e9},
+			{FromMemory: "vram", ToMemory: "ram", BandwidthBytesSec: 25e9},
+		}},
+		{name: "reverse direction with conflicting bandwidth", links: []Link{
+			{FromMemory: "ram", ToMemory: "vram", BandwidthBytesSec: 10e9},
+			{FromMemory: "vram", ToMemory: "ram", BandwidthBytesSec: 99e9},
+		}},
+		{name: "self-link", links: []Link{
+			{FromMemory: "ram", ToMemory: "ram", BandwidthBytesSec: 10e9},
+			{FromMemory: "ram", ToMemory: "ram", BandwidthBytesSec: 10e9},
+		}},
+	}
+	for _, tc := range duplicateCases {
+		t.Run("duplicate "+tc.name, func(t *testing.T) {
+			m := valid
+			m.Links = tc.links
+			if errs := m.Validate(); len(errs) == 0 {
+				t.Fatalf("duplicate link passed validation: %+v", tc.links)
+			}
+		})
+	}
+
 	cases := []struct {
 		name string
 		link Link
