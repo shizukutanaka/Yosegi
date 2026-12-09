@@ -51,6 +51,63 @@ func TestApplyMicrobench(t *testing.T) {
 	}
 }
 
+func TestApplyMicrobenchStorageRead(t *testing.T) {
+	withStorage := func() Machine {
+		m := testMachine()
+		m.Storages = []Storage{{ID: "nvme", Name: "NVMe", ReadBytesSec: 3.5e9, WriteBytesSec: 3e9}}
+		return m
+	}
+
+	// A measurement replaces the modelled rate of the fastest storage,
+	// in both directions (an optimistic estimate is corrected down).
+	m := withStorage()
+	out := m.ApplyMicrobench([]Microbench{{UnitID: "gpu", StorageRead: 2.8e9}})
+	if got := out.FastestStorageRead(); got != 2.8e9 {
+		t.Fatalf("measured storage read not applied: %v", got)
+	}
+	if out.Storages[0].WriteBytesSec != 3e9 {
+		t.Fatalf("a read measurement must not touch the write rate: %v", out.Storages[0].WriteBytesSec)
+	}
+	if m.Storages[0].ReadBytesSec != 3.5e9 {
+		t.Fatal("ApplyMicrobench must not mutate the receiver's storages")
+	}
+
+	// Only the fastest entry is the target; slower entries keep their
+	// modelled rates, and a faster measurement raises the fastest.
+	m2 := withStorage()
+	m2.Storages = append(m2.Storages, Storage{ID: "hdd", Name: "HDD", ReadBytesSec: 2e8, WriteBytesSec: 1.8e8})
+	out2 := m2.ApplyMicrobench([]Microbench{{UnitID: "gpu", StorageRead: 7e9}})
+	if out2.Storages[0].ReadBytesSec != 7e9 {
+		t.Fatalf("fastest storage not updated: %v", out2.Storages[0].ReadBytesSec)
+	}
+	if out2.Storages[1].ReadBytesSec != 2e8 {
+		t.Fatalf("slower storage must keep its modelled rate: %v", out2.Storages[1].ReadBytesSec)
+	}
+
+	// Zero means "not measured": the modelled rate stands.
+	out3 := withStorage().ApplyMicrobench([]Microbench{{UnitID: "gpu", ComputeRate: 28e12}})
+	if got := out3.FastestStorageRead(); got != 3.5e9 {
+		t.Fatalf("zero storage_read must keep the modelled rate: %v", got)
+	}
+
+	// An unknown unit's record is ignored, storage included.
+	out4 := withStorage().ApplyMicrobench([]Microbench{{UnitID: "missing", StorageRead: 9e9}})
+	if got := out4.FastestStorageRead(); got != 3.5e9 {
+		t.Fatalf("unknown unit's storage read must be ignored: %v", got)
+	}
+
+	// No modelled storage: no target exists (a storage entry also
+	// carries a write rate the measurement says nothing about), so no
+	// entry is invented and the machine is unchanged.
+	out5 := testMachine().ApplyMicrobench([]Microbench{{UnitID: "gpu", StorageRead: 7e9}})
+	if len(out5.Storages) != 0 {
+		t.Fatalf("no storage entry may be invented: %+v", out5.Storages)
+	}
+	if got := out5.FastestStorageRead(); got != 0 {
+		t.Fatalf("storage-less machine must stay storage-less: %v", got)
+	}
+}
+
 func TestEffectiveRateThermalBlend(t *testing.T) {
 	u := Unit{ComputeRate: 100, SustainedRate: 50, ThermalTauSec: 10}
 	if got := u.EffectiveRate(0); got != 100 {

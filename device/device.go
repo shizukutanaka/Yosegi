@@ -246,9 +246,9 @@ type Microbench struct {
 	ComputeRate     float64 `json:"compute_rate,omitempty"`
 	SustainedRate   float64 `json:"sustained_rate,omitempty"`
 	MemoryBandwidth float64 `json:"memory_bandwidth_bytes_sec,omitempty"` // of the unit's local domain
-	StorageRead     float64 `json:"storage_read_bytes_sec,omitempty"`
-	MeasuredAt      string  `json:"measured_at,omitempty"` // RFC3339, informational
-	Source          string  `json:"source,omitempty"`      // harness that produced it
+	StorageRead     float64 `json:"storage_read_bytes_sec,omitempty"`     // of the machine's fastest storage (see ApplyMicrobench)
+	MeasuredAt      string  `json:"measured_at,omitempty"`                // RFC3339, informational
+	Source          string  `json:"source,omitempty"`                     // harness that produced it
 }
 
 // Validate reports intrinsic problems in one measurement record. A
@@ -279,6 +279,15 @@ func (r Microbench) Validate() []string {
 
 // ApplyMicrobench folds measured values into the machine, returning a
 // copy (the receiver is not mutated). Unknown unit IDs are ignored.
+// A record names a unit, not a storage, so StorageRead is defined as
+// the measured read rate of the machine's fastest storage — the only
+// storage rate the cost model ever reads (FastestStorageRead), and in
+// practice the machine's one data drive. Like the other fields it
+// replaces the modelled value outright: a measurement beats an
+// estimate in both directions. A machine with no modelled storage has
+// nothing to attach the measurement to (a storage entry also carries
+// a write rate, which a read measurement says nothing about), so the
+// value is left unapplied there.
 func (m Machine) ApplyMicrobench(results []Microbench) Machine {
 	out := m
 	out.units, out.memories, out.links = nil, nil, nil
@@ -309,8 +318,26 @@ func (m Machine) ApplyMicrobench(results []Microbench) Machine {
 				mem.BandwidthBytesSec = r.MemoryBandwidth
 			}
 		}
+		if r.StorageRead > 0 {
+			applyStorageRead(out.Storages, r.StorageRead)
+		}
 	}
 	return out
+}
+
+// applyStorageRead replaces the read rate of the fastest storage with
+// a measured rate (see ApplyMicrobench for the semantics). With no
+// modelled storage there is no target and the slice is left unchanged.
+func applyStorageRead(storages []Storage, rate float64) {
+	fastest := -1
+	for i := range storages {
+		if fastest < 0 || storages[i].ReadBytesSec > storages[fastest].ReadBytesSec {
+			fastest = i
+		}
+	}
+	if fastest >= 0 {
+		storages[fastest].ReadBytesSec = rate
+	}
 }
 
 // Validate reports structural problems (dangling references, negative
