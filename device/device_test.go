@@ -106,6 +106,28 @@ func TestApplyMicrobenchStorageRead(t *testing.T) {
 	if got := out5.FastestStorageRead(); got != 0 {
 		t.Fatalf("storage-less machine must stay storage-less: %v", got)
 	}
+
+	// Several records carrying StorageRead all measure the SAME
+	// physical device — the fastest storage of the machine as
+	// surveyed — so the last one wins on that entry. Re-picking the
+	// target after each record would write a later measurement onto
+	// a slower, never-measured device once the first record lowered
+	// the fastest entry's rate below it.
+	m3 := withStorage()
+	m3.Storages = append(m3.Storages, Storage{ID: "sata", Name: "SATA", ReadBytesSec: 3e9, WriteBytesSec: 2.5e9})
+	out6 := m3.ApplyMicrobench([]Microbench{
+		{UnitID: "gpu", StorageRead: 1e9},
+		{UnitID: "gpu", StorageRead: 2e9},
+	})
+	if out6.Storages[0].ReadBytesSec != 2e9 {
+		t.Fatalf("latest storage measurement must land on the fastest storage: %v", out6.Storages[0].ReadBytesSec)
+	}
+	if out6.Storages[1].ReadBytesSec != 3e9 {
+		t.Fatalf("never-measured storage must keep its modelled rate: %v", out6.Storages[1].ReadBytesSec)
+	}
+	if got := out6.FastestStorageRead(); got != 3e9 {
+		t.Fatalf("fastest read after repeated measurement: %v", got)
+	}
 }
 
 func TestEffectiveRateThermalBlend(t *testing.T) {

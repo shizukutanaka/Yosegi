@@ -284,10 +284,15 @@ func (r Microbench) Validate() []string {
 // storage rate the cost model ever reads (FastestStorageRead), and in
 // practice the machine's one data drive. Like the other fields it
 // replaces the modelled value outright: a measurement beats an
-// estimate in both directions. A machine with no modelled storage has
-// nothing to attach the measurement to (a storage entry also carries
-// a write rate, which a read measurement says nothing about), so the
-// value is left unapplied there.
+// estimate in both directions. The target entry is fixed once, from
+// the machine as surveyed, before any record is applied: every
+// record's StorageRead measures that same physical device, so when
+// several records carry one, the last wins — a record must never land
+// on a different device just because an earlier record already
+// replaced the fastest entry's rate. A machine with no modelled
+// storage has nothing to attach the measurement to (a storage entry
+// also carries a write rate, which a read measurement says nothing
+// about), so the value is left unapplied there.
 func (m Machine) ApplyMicrobench(results []Microbench) Machine {
 	out := m
 	out.units, out.memories, out.links = nil, nil, nil
@@ -302,6 +307,7 @@ func (m Machine) ApplyMicrobench(results []Microbench) Machine {
 	for i := range out.Memories {
 		memByID[out.Memories[i].ID] = &out.Memories[i]
 	}
+	storageTarget := fastestStorageIndex(m.Storages)
 	for _, r := range results {
 		u, ok := byUnit[r.UnitID]
 		if !ok {
@@ -318,26 +324,24 @@ func (m Machine) ApplyMicrobench(results []Microbench) Machine {
 				mem.BandwidthBytesSec = r.MemoryBandwidth
 			}
 		}
-		if r.StorageRead > 0 {
-			applyStorageRead(out.Storages, r.StorageRead)
+		if r.StorageRead > 0 && storageTarget >= 0 {
+			out.Storages[storageTarget].ReadBytesSec = r.StorageRead
 		}
 	}
 	return out
 }
 
-// applyStorageRead replaces the read rate of the fastest storage with
-// a measured rate (see ApplyMicrobench for the semantics). With no
-// modelled storage there is no target and the slice is left unchanged.
-func applyStorageRead(storages []Storage, rate float64) {
+// fastestStorageIndex returns the index of the fastest storage by
+// modelled read rate (the first one, on ties), or -1 when the machine
+// models no storage.
+func fastestStorageIndex(storages []Storage) int {
 	fastest := -1
 	for i := range storages {
 		if fastest < 0 || storages[i].ReadBytesSec > storages[fastest].ReadBytesSec {
 			fastest = i
 		}
 	}
-	if fastest >= 0 {
-		storages[fastest].ReadBytesSec = rate
-	}
+	return fastest
 }
 
 // Validate reports structural problems (dangling references, negative
