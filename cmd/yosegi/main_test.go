@@ -66,6 +66,65 @@ func TestPlanBenchReplacesEstimates(t *testing.T) {
 	}
 }
 
+func TestPlanNotesUnappliedStorageRead(t *testing.T) {
+	dir, mp, tp := templateFiles(t)
+	// The template machine with its storages stripped: a bench
+	// storage measurement then has nowhere to land.
+	nostor := writeFile(t, dir, "nostor.json",
+		`{"name":"nostor","units":[{"id":"c","kind":"cpu","compute_rate":1000000000000,"memory_id":"ram"}],`+
+			`"memories":[{"id":"ram","capacity_bytes":68719476736,"bandwidth_bytes_sec":90000000000}]}`)
+	bench := writeFile(t, dir, "bstor.json", `[{"unit_id":"c","storage_read_bytes_sec":7000000000,"source":"test"}]`)
+
+	var withBench, withoutBench bytes.Buffer
+	if err := runPlanCmd(&withBench, []string{"-machine", nostor, "-task", tp, "-bench", bench, "-top", "1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := runPlanCmd(&withoutBench, []string{"-machine", nostor, "-task", tp, "-top", "1"}); err != nil {
+		t.Fatal(err)
+	}
+	note, plan, found := strings.Cut(withBench.String(), "\n")
+	if !found || !strings.Contains(note, "storage_read_bytes_sec 7.00 GB/s") || !strings.Contains(note, "not applied") {
+		t.Fatalf("expected an unapplied-measurement note first, got:\n%s", withBench.String())
+	}
+	// The measurement changed nothing else: the plan itself is the
+	// unmeasured one (the fallback rate), byte for byte.
+	if plan != withoutBench.String() {
+		t.Fatalf("unapplied measurement must leave the plan untouched:\n got: %s\nwant: %s", plan, withoutBench.String())
+	}
+
+	// A modelled storage gives the measurement a target: no note.
+	var modelled bytes.Buffer
+	gpuBench := writeFile(t, dir, "bgpu.json", `[{"unit_id":"gpu0","storage_read_bytes_sec":7000000000,"source":"test"}]`)
+	if err := runPlanCmd(&modelled, []string{"-machine", mp, "-task", tp, "-bench", gpuBench, "-top", "1"}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(modelled.String(), "not applied") {
+		t.Fatalf("applied measurement must not be reported as unapplied:\n%s", modelled.String())
+	}
+
+	// No storage measurement in the bench file: no note.
+	var computeOnly bytes.Buffer
+	computeBench := writeFile(t, dir, "bcompute.json", `[{"unit_id":"c","compute_rate":2000000000000,"source":"test"}]`)
+	if err := runPlanCmd(&computeOnly, []string{"-machine", nostor, "-task", tp, "-bench", computeBench, "-top", "1"}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(computeOnly.String(), "not applied") {
+		t.Fatalf("no storage measurement, no note expected:\n%s", computeOnly.String())
+	}
+
+	// Several records: the last StorageRead is the one that would
+	// have won, so it is the one reported.
+	var multi bytes.Buffer
+	multiBench := writeFile(t, dir, "bmulti.json",
+		`[{"unit_id":"c","storage_read_bytes_sec":1000000000},{"unit_id":"c","storage_read_bytes_sec":2500000000}]`)
+	if err := runPlanCmd(&multi, []string{"-machine", nostor, "-task", tp, "-bench", multiBench, "-top", "1"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(multi.String(), "storage_read_bytes_sec 2.50 GB/s") {
+		t.Fatalf("expected the last record's value in the note, got:\n%s", multi.String())
+	}
+}
+
 func TestPlanRejectsBadInputWithFileName(t *testing.T) {
 	dir, mp, tp := templateFiles(t)
 	cases := []struct {

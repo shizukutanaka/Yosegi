@@ -180,6 +180,13 @@ func runPlanCmd(w io.Writer, args []string) error {
 	if err := readJSON(*machinePath, &m); err != nil {
 		return err
 	}
+	// unappliedStorage is the bench record whose storage measurement
+	// ApplyMicrobench could not attach anywhere (the machine models
+	// no storage). It is reported after validation, just before the
+	// plan, so a measured value is never silently dropped: every other
+	// bench problem (invalid record, unknown unit) is already an
+	// error above.
+	var unappliedStorage *device.Microbench
 	if *benchPath != "" {
 		var bench []device.Microbench
 		if err := readJSON(*benchPath, &bench); err != nil {
@@ -194,6 +201,16 @@ func runPlanCmd(w io.Writer, args []string) error {
 			}
 		}
 		m = m.ApplyMicrobench(bench)
+		if len(m.Storages) == 0 {
+			// The last positive StorageRead is the value that would
+			// have won (see ApplyMicrobench), so it is the one whose
+			// loss the user needs to hear about.
+			for i := range bench {
+				if bench[i].StorageRead > 0 {
+					unappliedStorage = &bench[i]
+				}
+			}
+		}
 	}
 	if problems := m.Validate(); len(problems) > 0 {
 		return fmt.Errorf("%s: invalid machine: %s", *machinePath, strings.Join(problems, "; "))
@@ -211,6 +228,10 @@ func runPlanCmd(w io.Writer, args []string) error {
 	label := m.Name
 	if label == "" {
 		label = *machinePath
+	}
+	if unappliedStorage != nil {
+		fmt.Fprintf(w, "note: bench storage_read_bytes_sec %.2f GB/s (unit %q) not applied: %s models no storage, so IO time uses the unmodelled-storage fallback; add a storages entry to the machine to use the measurement\n",
+			unappliedStorage.StorageRead/1e9, unappliedStorage.UnitID, label)
 	}
 	showTo(w, &m, label, t, planner.Options{TopK: *top, WithSpec: *spec, WithOffload: *offload})
 	return nil
