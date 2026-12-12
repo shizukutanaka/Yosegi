@@ -182,6 +182,67 @@ func TestBlockDimWarnings(t *testing.T) {
 	}
 }
 
+func TestZeroConfigRejected(t *testing.T) {
+	// An all-zero KernelConfig is not launchable: threads 0 and
+	// shared_mem 0 must not silently pass the hard-limit gate.
+	cfg := KernelConfig{}
+	for _, v := range All {
+		if rep, err := Check(cfg, v, Options{}); err == nil {
+			t.Errorf("Check(%s) on zero config should error, got launchable=%v", v, rep.Launchable())
+		} else if !strings.Contains(err.Error(), "BlockM") {
+			t.Errorf("Check(%s) error should name the field, got: %v", v, err)
+		}
+		if _, err := Estimate(cfg, v, Options{}); err == nil {
+			t.Errorf("Estimate(%s) on zero config should error", v)
+		}
+	}
+}
+
+func TestNonPositiveConfigRejected(t *testing.T) {
+	cases := []struct {
+		name  string
+		cfg   KernelConfig
+		field string
+	}{
+		{"negative NumWarps", KernelConfig{BlockM: 32, BlockN: 32, BlockK: 32, NumStages: 2, NumWarps: -4}, "NumWarps"},
+		{"negative tile dim", KernelConfig{BlockM: -64, BlockN: 32, BlockK: 32, NumStages: 2, NumWarps: 4}, "BlockM"},
+		{"zero NumStages", KernelConfig{BlockM: 32, BlockN: 32, BlockK: 32, NumStages: 0, NumWarps: 4}, "NumStages"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, v := range All {
+				if _, err := Check(tc.cfg, v, Options{}); err == nil {
+					t.Errorf("Check(%s) should error", v)
+				} else if !strings.Contains(err.Error(), tc.field) {
+					t.Errorf("Check(%s) error should name %s, got: %v", v, tc.field, err)
+				}
+				if _, err := Estimate(tc.cfg, v, Options{}); err == nil {
+					t.Errorf("Estimate(%s) should error", v)
+				}
+			}
+		})
+	}
+}
+
+func TestSmemOverflowConfigRejected(t *testing.T) {
+	// Positive fields whose shared-memory product overflows int must
+	// not wrap to 0 and pass the gate as "0 bytes of shared memory".
+	cfg := KernelConfig{BlockM: 1 << 40, BlockN: 1 << 40, BlockK: 1 << 40, NumStages: 4, NumWarps: 4}
+	for _, v := range All {
+		if rep, err := Check(cfg, v, Options{}); err == nil {
+			t.Errorf("Check(%s) on overflowing config should error, got launchable=%v", v, rep.Launchable())
+		} else if !strings.Contains(err.Error(), "overflow") {
+			t.Errorf("Check(%s) error should mention overflow, got: %v", v, err)
+		}
+		if _, err := Estimate(cfg, v, Options{}); err == nil {
+			t.Errorf("Estimate(%s) on overflowing config should error", v)
+		}
+	}
+	if _, err := CrossVendorFeasibility(cfg, Options{}); err == nil {
+		t.Error("CrossVendorFeasibility should propagate the validation error")
+	}
+}
+
 func TestMatrixCoreFacts(t *testing.T) {
 	for _, v := range All {
 		ok, err := SupportsMMA(v, 16, 16, 16)
