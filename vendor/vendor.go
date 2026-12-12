@@ -30,6 +30,7 @@ package vendor
 
 import (
 	"fmt"
+	"math"
 	"sort"
 )
 
@@ -62,6 +63,66 @@ type KernelConfig struct {
 // feasibility gate and the occupancy estimate use.
 func (c KernelConfig) SharedMemBytes(dtypeBytes int) int {
 	return (c.BlockM*c.BlockK + c.BlockK*c.BlockN) * dtypeBytes * c.NumStages
+}
+
+// mulChecked multiplies two positive ints, reporting overflow.
+func mulChecked(a, b int) (int, bool) {
+	if a > math.MaxInt/b {
+		return 0, false
+	}
+	return a * b, true
+}
+
+// sharedMemBytesChecked is SharedMemBytes with overflow detection;
+// every operand must be positive (validate's field check guarantees
+// it for the config fields; callers pass dtypeBytes >= 1).
+func (c KernelConfig) sharedMemBytesChecked(dtypeBytes int) (int, bool) {
+	mk, ok := mulChecked(c.BlockM, c.BlockK)
+	if !ok {
+		return 0, false
+	}
+	kn, ok := mulChecked(c.BlockK, c.BlockN)
+	if !ok {
+		return 0, false
+	}
+	if mk > math.MaxInt-kn {
+		return 0, false
+	}
+	tiles := mk + kn
+	tiles, ok = mulChecked(tiles, dtypeBytes)
+	if !ok {
+		return 0, false
+	}
+	return mulChecked(tiles, c.NumStages)
+}
+
+// validate reports why cfg is not a meaningful launch configuration:
+// every field must be positive, and the shared-memory footprint (for
+// dtypeBytes) and thread count (for warpSize) must not overflow int —
+// a wrapped value would silently pass the hard-limit gate.
+func (c KernelConfig) validate(dtypeBytes, warpSize int) error {
+	for _, f := range []struct {
+		name string
+		v    int
+	}{
+		{"BlockM", c.BlockM},
+		{"BlockN", c.BlockN},
+		{"BlockK", c.BlockK},
+		{"NumStages", c.NumStages},
+		{"NumWarps", c.NumWarps},
+	} {
+		if f.v <= 0 {
+			return fmt.Errorf("invalid KernelConfig: %s must be > 0, got %d", f.name, f.v)
+		}
+	}
+	if c.NumWarps > math.MaxInt/warpSize {
+		return fmt.Errorf("invalid KernelConfig: NumWarps=%d overflows the thread count at warp size %d", c.NumWarps, warpSize)
+	}
+	if _, ok := c.sharedMemBytesChecked(dtypeBytes); !ok {
+		return fmt.Errorf("invalid KernelConfig: shared memory footprint overflows int (BlockM=%d BlockN=%d BlockK=%d NumStages=%d dtypeBytes=%d)",
+			c.BlockM, c.BlockN, c.BlockK, c.NumStages, dtypeBytes)
+	}
+	return nil
 }
 
 // Profile is one vendor architecture's hardware facts: the per-block
@@ -218,6 +279,9 @@ func Check(cfg KernelConfig, v ID, opts Options) (Feasibility, error) {
 	if err != nil {
 		return Feasibility{}, err
 	}
+	if err := cfg.validate(opts.dtypeBytes(), p.WarpSize); err != nil {
+		return Feasibility{}, err
+	}
 	threads := cfg.NumWarps * p.WarpSize
 	rep := Feasibility{Vendor: v}
 	rep.Checks = append(rep.Checks,
@@ -246,7 +310,13 @@ func Estimate(cfg KernelConfig, v ID, opts Options) (Occupancy, error) {
 	if err != nil {
 		return Occupancy{}, err
 	}
+	if err := cfg.validate(opts.dtypeBytes(), p.WarpSize); err != nil {
+		return Occupancy{}, err
+	}
 	threads := cfg.NumWarps * p.WarpSize
+	if threads > math.MaxInt/opts.regs() {
+		return Occupancy{}, fmt.Errorf("invalid KernelConfig: NumWarps=%d overflows the register estimate", cfg.NumWarps)
+	}
 	smem := cfg.SharedMemBytes(opts.dtypeBytes())
 
 	byWarps := p.MaxWarpsPerUnit / max(1, cfg.NumWarps)
