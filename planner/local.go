@@ -54,109 +54,320 @@ func sharedResidentBytes(bytes int64, share float64) int64 {
 	return int64(scaled)
 }
 
+func placementUsage(m *device.Machine, st workload.Stage, pl cost.Placement) map[string]domainUsage {
+	used := map[string]domainUsage{}
+	dense := st.Footprint - st.ExpertBytes
+	if dense < 0 {
+		dense = 0
+	}
+	denseShares := map[string]float64{}
+	expertShares := map[string]float64{}
+	for j, uid := range pl.Units {
+		u, _ := m.Unit(uid)
+		tier := pl.Tier
+		if tier == "" {
+			tier = u.MemoryID
+		}
+		expertTier := pl.ExpertTier
+		if expertTier == "" {
+			expertTier = tier
+		}
+		denseShares[tier] += shareOf(pl, j)
+		expertShares[expertTier] += shareOf(pl, j)
+	}
+	for domain, share := range denseShares {
+		addDomainUsage(used, domain, sharedResidentBytes(dense, share))
+	}
+	for domain, share := range expertShares {
+		addDomainUsage(used, domain, sharedResidentBytes(st.ExpertBytes, share))
+	}
+	return used
+}
+
 func domainUse(m *device.Machine, t workload.Task, p cost.Plan) map[string]domainUsage {
 	used := map[string]domainUsage{}
 	for i, pl := range p.Placements {
-		st := t.Stages[i]
-		dense := st.Footprint - st.ExpertBytes
-		if dense < 0 {
-			dense = 0
-		}
-		denseShares := map[string]float64{}
-		expertShares := map[string]float64{}
-		for j, uid := range pl.Units {
-			u, _ := m.Unit(uid)
-			tier := pl.Tier
-			if tier == "" {
-				tier = u.MemoryID
+		for domain, u := range placementUsage(m, t.Stages[i], pl) {
+			if u.overflow {
+				used[domain] = domainUsage{bytes: math.MaxInt64, overflow: true}
+			} else {
+				addDomainUsage(used, domain, u.bytes)
 			}
-			expertTier := pl.ExpertTier
-			if expertTier == "" {
-				expertTier = tier
-			}
-			denseShares[tier] += shareOf(pl, j)
-			expertShares[expertTier] += shareOf(pl, j)
 		}
-		for domain, share := range denseShares {
-			addDomainUsage(used, domain, sharedResidentBytes(dense, share))
-		}
-		for domain, share := range expertShares {
-			addDomainUsage(used, domain, sharedResidentBytes(st.ExpertBytes, share))
+	}
+	if p.Spec != nil && t.Spec != nil {
+		if u, ok := m.Unit(p.Spec.DraftUnit); ok {
+			addDomainUsage(used, u.MemoryID, t.Spec.DraftFootprint)
 		}
 	}
 	return used
 }
 
 func overflowDomain(m *device.Machine, used map[string]domainUsage) (string, bool) {
-	for dom, use := range used {
-		mem, _ := m.Memory(dom)
-		if use.overflow || use.bytes > mem.CapacityBytes {
-			return dom, true
+	bestDom := ""
+	var bestOver int64 = -1
+	for _, mem := range m.Memories {
+		use := used[mem.ID]
+		if use.overflow {
+			return mem.ID, true
+		}
+		if use.bytes > mem.CapacityBytes {
+			over := use.bytes - mem.CapacityBytes
+			if over > bestOver {
+				bestOver, bestDom = over, mem.ID
+			}
 		}
 	}
-	return "", false
+	return bestDom, bestDom != ""
 }
 
-// repair moves whole stages out of overflowing domains — always the
-// stage whose move costs the least stage time — until the plan fits
-// or no move helps. Split placements are collapsed to their dominant
-// unit when moved (repair favors simple, feasible shapes).
+func betterRepairMove(costA float64, effA, freedA int64, hasB bool, costB float64, effB, freedB int64) bool {
+	if !hasB {
+		return true
+	}
+	if costA <= 0 && costB > 0 {
+		return true
+	}
+	if costA > 0 && costB <= 0 {
+		return false
+	}
+	if costA <= 0 {
+		if costA != costB {
+			return costA < costB
+		}
+		if effA != effB {
+			return effA > effB
+		}
+		return freedA > freedB
+	}
+	ratioA := costA / float64(effA)
+	ratioB := costB / float64(effB)
+	if ratioA != ratioB {
+		return ratioA < ratioB
+	}
+	return freedA > freedB
+}
+
+func repairDeltaFits(m *device.Machine, used map[string]domainUsage, dom string, delta map[string]int64) (int64, bool) {
+	freed := -delta[dom]
+	if freed <= 0 {
+		return 0, false
+	}
+	for d, change := range delta {
+		if d == dom || change <= 0 {
+			continue
+		}
+		mem, ok := m.Memory(d)
+		if !ok {
+			return 0, false
+		}
+		use := used[d]
+		if use.overflow || change > mem.CapacityBytes-use.bytes {
+			return 0, false
+		}
+	}
+	return freed, true
+}
+
+// taskExceedsMachine reports whether the task's total footprint
+// exceeds the machine's combined memory capacity (overflow-safe).
+func taskExceedsMachine(m *device.Machine, t workload.Task) (totalFoot int64, exceeds bool) {
+	var totalCap int64
+	capOverflow := false
+	for _, mem := range m.Memories {
+		if totalCap > math.MaxInt64-mem.CapacityBytes {
+			capOverflow = true
+			break
+		}
+		totalCap += mem.CapacityBytes
+	}
+	footOverflow := false
+	for _, st := range t.Stages {
+		if totalFoot > math.MaxInt64-st.Footprint {
+			footOverflow = true
+			break
+		}
+		totalFoot += st.Footprint
+	}
+	return totalFoot, !capOverflow && (footOverflow || totalFoot > totalCap)
+}
+
+// repair moves, collapses, splits, or swaps stages out of overflowing
+// domains — minimizing stage-time cost per effective byte freed —
+// until the plan fits or no move helps.
 func repair(m *device.Machine, t workload.Task, p cost.Plan) (cost.Plan, bool) {
 	// Hopeless case: the task's total footprint exceeds the whole
 	// machine's memory. No reassignment can fix that (every stage
 	// must live somewhere), so don't burn time trying.
-	var totalCap int64
-	for _, mem := range m.Memories {
-		totalCap += mem.CapacityBytes
-	}
-	if t.TotalFootprint() > totalCap {
+	totalFoot, exceeds := taskExceedsMachine(m, t)
+	if exceeds {
 		return p, false
 	}
 	cur := clonePlan(p)
 	for iter := 0; iter < len(t.Stages)+2; iter++ {
-		if cost.Evaluate(m, t, cur).Feasible {
-			return cur, true
-		}
-		dom, over := overflowDomain(m, domainUse(m, t, cur))
-		if !over {
-			return cur, false // infeasible for a non-capacity reason
-		}
-		// Candidate stages: those with resident bytes in dom.
 		used := domainUse(m, t, cur)
-		bestStage, bestTarget, bestCost := -1, "", math.Inf(1)
+		dom, over := overflowDomain(m, used)
+		if !over {
+			return cur, cost.Evaluate(m, t, cur).Feasible
+		}
+		domMem, _ := m.Memory(dom)
+		domOverflow := int64(math.MaxInt64)
+		if !used[dom].overflow {
+			domOverflow = used[dom].bytes - domMem.CapacityBytes
+		}
+
+		stageUses := make([]map[string]domainUsage, len(t.Stages))
 		for i, pl := range cur.Placements {
-			st := t.Stages[i]
-			inDom := false
-			for _, uid := range pl.Units {
-				u, _ := m.Unit(uid)
-				if u.MemoryID == dom || pl.Tier == dom {
-					inDom = true
+			stageUses[i] = placementUsage(m, t.Stages[i], pl)
+		}
+
+		bestStage := -1
+		var bestPl cost.Placement
+		var bestCost float64
+		var bestEff, bestFreed int64
+
+		trySingle := func(i int, curTime float64, candPl cost.Placement) {
+			candUse := placementUsage(m, t.Stages[i], candPl)
+			delta := map[string]int64{}
+			for d, u := range stageUses[i] {
+				if u.overflow {
+					return
 				}
+				delta[d] -= u.bytes
 			}
-			if !inDom {
+			for d, u := range candUse {
+				if u.overflow {
+					return
+				}
+				delta[d] += u.bytes
+			}
+			freed, ok := repairDeltaFits(m, used, dom, delta)
+			if !ok {
+				return
+			}
+			eff := freed
+			if eff > domOverflow {
+				eff = domOverflow
+			}
+			c := stagePlacementTime(m, t.Stages[i], candPl) - curTime
+			if betterRepairMove(c, eff, freed, bestStage >= 0, bestCost, bestEff, bestFreed) {
+				bestStage, bestPl, bestCost, bestEff, bestFreed = i, candPl, c, eff, freed
+			}
+		}
+
+		for i, pl := range cur.Placements {
+			if stageUses[i][dom].bytes <= 0 && !stageUses[i][dom].overflow {
 				continue
 			}
+			st := t.Stages[i]
 			curTime := stagePlacementTime(m, st, pl)
 			for _, u := range m.Units {
 				if u.MemoryID == dom || !st.Allows(u) {
 					continue
 				}
-				// Target domain must have room for the whole stage.
-				mem, _ := m.Memory(u.MemoryID)
-				use := used[u.MemoryID]
-				if use.overflow || st.Footprint > mem.CapacityBytes-use.bytes {
-					continue
-				}
-				c := stageTimeOn(m, st, u) - curTime
-				if c < bestCost {
-					bestCost, bestStage, bestTarget = c, i, u.ID
+				trySingle(i, curTime, cost.Placement{Units: []string{u.ID}, Shares: []float64{1}})
+			}
+			if st.Splittable {
+				if spl, ok := SplitPlacement(m, st, totalFoot, m.Units); ok && len(spl.Units) > 1 {
+					trySingle(i, curTime, spl)
 				}
 			}
 		}
-		if bestStage < 0 {
+		if bestStage >= 0 {
+			cur.Placements[bestStage] = bestPl
+			continue
+		}
+
+		// Pairwise swap fallback when no single-stage move or split
+		// fits in another domain's remaining space.
+		if len(t.Stages) > 24 {
 			return cur, false
 		}
-		cur.Placements[bestStage] = cost.Placement{Units: []string{bestTarget}, Shares: []float64{1}}
+		swapI, swapJ := -1, -1
+		var swapPlI, swapPlJ cost.Placement
+		var swapCost float64
+		var swapEff, swapFreed int64
+
+		for i := range t.Stages {
+			if stageUses[i][dom].bytes <= 0 {
+				continue
+			}
+			sti := t.Stages[i]
+			curTimeI := stagePlacementTime(m, sti, cur.Placements[i])
+			for j := range t.Stages {
+				if j == i {
+					continue
+				}
+				// Find domains outside dom where j currently holds bytes.
+				stj := t.Stages[j]
+				curTimeJ := stagePlacementTime(m, stj, cur.Placements[j])
+				// Pick fastest allowed unit in dom for j.
+				bestInDom := ""
+				bestInTime := math.Inf(1)
+				for _, u := range m.Units {
+					if u.MemoryID == dom && stj.Allows(u) {
+						if tt := stageTimeOn(m, stj, u); tt < bestInTime {
+							bestInTime, bestInDom = tt, u.ID
+						}
+					}
+				}
+				if bestInDom == "" {
+					continue
+				}
+				plJ := cost.Placement{Units: []string{bestInDom}, Shares: []float64{1}}
+				useJ := placementUsage(m, stj, plJ)
+				for otherDom, uo := range stageUses[j] {
+					if otherDom == dom || uo.bytes <= 0 {
+						continue
+					}
+					bestOut := ""
+					bestOutTime := math.Inf(1)
+					for _, u := range m.Units {
+						if u.MemoryID == otherDom && sti.Allows(u) {
+							if tt := stageTimeOn(m, sti, u); tt < bestOutTime {
+								bestOutTime, bestOut = tt, u.ID
+							}
+						}
+					}
+					if bestOut == "" {
+						continue
+					}
+					plI := cost.Placement{Units: []string{bestOut}, Shares: []float64{1}}
+					useI := placementUsage(m, sti, plI)
+					delta := map[string]int64{}
+					for d, u := range stageUses[i] {
+						delta[d] -= u.bytes
+					}
+					for d, u := range stageUses[j] {
+						delta[d] -= u.bytes
+					}
+					for d, u := range useI {
+						delta[d] += u.bytes
+					}
+					for d, u := range useJ {
+						delta[d] += u.bytes
+					}
+					freed, ok := repairDeltaFits(m, used, dom, delta)
+					if !ok {
+						continue
+					}
+					eff := freed
+					if eff > domOverflow {
+						eff = domOverflow
+					}
+					c := (bestOutTime - curTimeI) + (bestInTime - curTimeJ)
+					if betterRepairMove(c, eff, freed, swapI >= 0, swapCost, swapEff, swapFreed) {
+						swapI, swapJ, swapPlI, swapPlJ = i, j, plI, plJ
+						swapCost, swapEff, swapFreed = c, eff, freed
+					}
+				}
+			}
+		}
+		if swapI < 0 {
+			return cur, false
+		}
+		cur.Placements[swapI] = swapPlI
+		cur.Placements[swapJ] = swapPlJ
 	}
 	return cur, cost.Evaluate(m, t, cur).Feasible
 }

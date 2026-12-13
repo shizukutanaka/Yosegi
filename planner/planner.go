@@ -104,6 +104,7 @@ func rank(m *device.Machine, t workload.Task, cands []cost.Plan, opts Options, p
 	// assignment often only needs one stage moved out of an
 	// overflowing memory domain).
 	if polish {
+		climbedIDs := map[string]bool{}
 		best := -1
 		for i := range scored {
 			if best < 0 || scored[i].Result.TotalTime < scored[best].Result.TotalTime {
@@ -111,14 +112,38 @@ func rank(m *device.Machine, t workload.Task, cands []cost.Plan, opts Options, p
 			}
 		}
 		if best >= 0 {
+			climbedIDs[scored[best].Plan.ID()] = true
 			if p := hillClimb(m, t, scored[best].Plan); !seen[p.ID()] {
 				seen[p.ID()] = true
 				scored = append(scored, ScoredPlan{Plan: p, Result: cost.Evaluate(m, t, p)})
 			}
 		}
+		// Try repairing the least-overflowing infeasible candidates
+		// first so near-feasible split/DP shapes aren't starved by
+		// badly overflowing single-unit plans.
+		if len(infeasible) > 1 {
+			ratios := make([]float64, len(infeasible))
+			order := make([]int, len(infeasible))
+			for i, ip := range infeasible {
+				order[i] = i
+				ratios[i] = overflowRatio(m, t, ip)
+			}
+			sort.SliceStable(order, func(a, b int) bool {
+				return ratios[order[a]] < ratios[order[b]]
+			})
+			sorted := make([]cost.Plan, len(infeasible))
+			for i, idx := range order {
+				sorted[i] = infeasible[idx]
+			}
+			infeasible = sorted
+		}
+		maxRepairs := 6
+		if len(t.Stages) <= 24 {
+			maxRepairs = 10
+		}
 		repaired := 0
 		for _, ip := range infeasible {
-			if repaired >= 6 {
+			if repaired >= maxRepairs {
 				break
 			}
 			rp, ok := repair(m, t, ip)
@@ -127,6 +152,7 @@ func rank(m *device.Machine, t workload.Task, cands []cost.Plan, opts Options, p
 			}
 			repaired++
 			rp = hillClimb(m, t, rp)
+			climbedIDs[rp.ID()] = true
 			if seen[rp.ID()] {
 				continue
 			}
@@ -137,11 +163,20 @@ func rank(m *device.Machine, t workload.Task, cands []cost.Plan, opts Options, p
 		}
 		// Multi-start: also climb from the best few distinct feasible
 		// shapes — different starts fall into different local optima.
+		sort.SliceStable(scored, func(i, j int) bool {
+			return scored[i].Result.TotalTime < scored[j].Result.TotalTime
+		})
 		climbed := 0
-		for i := range scored {
+		baseCount := len(scored)
+		for i := 0; i < baseCount; i++ {
 			if climbed >= 3 {
 				break
 			}
+			id := scored[i].Plan.ID()
+			if climbedIDs[id] {
+				continue
+			}
+			climbedIDs[id] = true
 			climbed++
 			if p := hillClimb(m, t, scored[i].Plan); !seen[p.ID()] {
 				seen[p.ID()] = true
@@ -218,9 +253,13 @@ func generate(m *device.Machine, t workload.Task, opts Options) []cost.Plan {
 	// the DP away from memory domains its previous solution
 	// overflowed (a cheap Lagrangian-style repair for capacity).
 	out = append(out, dpVariants(m, t)...)
-	// 3. Capacity-greedy assignments (in order, and by stage size).
+	// 3. Capacity-greedy assignments (in order, by stage size, and
+	// by opportunity cost per byte with split fallback).
 	out = append(out, greedyAssign(m, t))
 	out = append(out, greedyBySize(m, t))
+	if p, ok := greedyByRegret(m, t); ok {
+		out = append(out, p)
+	}
 	// 4. Proportional splits over unit subsets.
 	maxSplit := opts.MaxSplit
 	if maxSplit > len(units) {
@@ -279,22 +318,47 @@ type dpOption struct {
 	domain string  // home domain for transfer accounting
 }
 
+func lambdaPenalty(m *device.Machine, st workload.Stage, pl cost.Placement, lambda map[string]float64) float64 {
+	if len(lambda) == 0 {
+		return 0
+	}
+	pen := 0.0
+	for dom, use := range placementUsage(m, st, pl) {
+		if l := lambda[dom]; l > 0 {
+			pen += l * float64(use.bytes)
+		}
+	}
+	return pen
+}
+
+func overflowRatio(m *device.Machine, t workload.Task, p cost.Plan) float64 {
+	used := domainUse(m, t, p)
+	total := 0.0
+	for _, mem := range m.Memories {
+		use := used[mem.ID]
+		if use.overflow {
+			return math.Inf(1)
+		}
+		if use.bytes > mem.CapacityBytes && mem.CapacityBytes > 0 {
+			total += float64(use.bytes-mem.CapacityBytes) / float64(mem.CapacityBytes)
+		}
+	}
+	return total
+}
+
 // stageOptions enumerates a stage's DP options, with optional
-// per-unit time penalties (capacity steering).
-func stageOptions(m *device.Machine, t workload.Task, i int, penalty map[string]float64) []dpOption {
+// per-domain additive Lagrangian multipliers (seconds per byte).
+func stageOptions(m *device.Machine, t workload.Task, i int, lambda map[string]float64) []dpOption {
 	st := t.Stages[i]
 	var opts []dpOption
 	for _, u := range m.Units {
 		if !st.Allows(u) {
 			continue
 		}
-		f := penalty[u.ID]
-		if f <= 0 {
-			f = 1
-		}
+		pl := cost.Placement{Units: []string{u.ID}, Shares: []float64{1}}
 		opts = append(opts, dpOption{
-			pl:     cost.Placement{Units: []string{u.ID}, Shares: []float64{1}},
-			time:   stageTimeOn(m, st, u) * f,
+			pl:     pl,
+			time:   stageTimeOn(m, st, u) + lambdaPenalty(m, st, pl, lambda),
 			domain: u.MemoryID,
 		})
 	}
@@ -302,7 +366,7 @@ func stageOptions(m *device.Machine, t workload.Task, i int, penalty map[string]
 		if pl, ok := SplitPlacement(m, st, t.TotalFootprint(), m.Units); ok && len(pl.Units) > 1 {
 			opts = append(opts, dpOption{
 				pl:     pl,
-				time:   stageSplitTime(m, st, pl),
+				time:   stageSplitTime(m, st, pl) + lambdaPenalty(m, st, pl, lambda),
 				domain: dominantDomain(m, pl),
 			})
 		}
@@ -447,15 +511,17 @@ func dpAssign(m *device.Machine, t workload.Task, penalty map[string]float64) (c
 	return p, true
 }
 
-// dpVariants runs the DP, then up to 3 repair iterations: domains
-// whose footprint overflows get their units' stage times penalized
-// x4, and the DP runs again. Every distinct result is a candidate.
+// dpVariants runs the DP, then up to 7 Lagrangian multiplier
+// iterations: overflowing domains receive an additive per-byte price
+// computed from the exact stage-flip breakpoints needed to clear the
+// overflow. Every distinct result is kept as a candidate.
 func dpVariants(m *device.Machine, t workload.Task) []cost.Plan {
 	var out []cost.Plan
-	penalty := map[string]float64{}
+	lambda := map[string]float64{}
 	seen := map[string]bool{}
-	for iter := 0; iter < 4; iter++ {
-		p, ok := dpAssign(m, t, penalty)
+	_, hopeless := taskExceedsMachine(m, t)
+	for iter := 0; iter < 8; iter++ {
+		p, ok := dpAssign(m, t, lambda)
 		if !ok {
 			break
 		}
@@ -465,28 +531,188 @@ func dpVariants(m *device.Machine, t workload.Task) []cost.Plan {
 		}
 		seen[id] = true
 		out = append(out, p)
+		if hopeless {
+			break
+		}
 		// Find overflowing domains under this plan.
 		used := domainUse(m, t, p)
 		steered := false
-		for dom, use := range used {
-			mem, _ := m.Memory(dom)
-			if use.overflow || use.bytes > mem.CapacityBytes {
-				for _, u := range m.Units {
-					if u.MemoryID == dom {
-						if penalty[u.ID] <= 0 {
-							penalty[u.ID] = 1
-						}
-						penalty[u.ID] *= 4
-						steered = true
+		for _, mem := range m.Memories {
+			dom := mem.ID
+			use := used[dom]
+			if !use.overflow && use.bytes <= mem.CapacityBytes {
+				continue
+			}
+			overflowBytes := int64(math.MaxInt64)
+			if !use.overflow {
+				overflowBytes = use.bytes - mem.CapacityBytes
+			}
+			type flip struct {
+				dLambda float64
+				freed   int64
+			}
+			var flips []flip
+			maxCost := 1.0
+			for i, curPl := range p.Placements {
+				st := t.Stages[i]
+				curBytes := placementUsage(m, st, curPl)[dom].bytes
+				if curBytes <= 0 {
+					continue
+				}
+				curCost := stagePlacementTime(m, st, curPl) + lambdaPenalty(m, st, curPl, lambda)
+				if curCost > maxCost {
+					maxCost = curCost
+				}
+				bestDL := math.Inf(1)
+				var bestFreed int64
+				for _, opt := range stageOptions(m, t, i, lambda) {
+					altBytes := placementUsage(m, st, opt.pl)[dom].bytes
+					if altBytes >= curBytes {
+						continue
+					}
+					freed := curBytes - altBytes
+					dl := (opt.time - curCost) / float64(freed)
+					if dl < 0 {
+						dl = 0
+					}
+					if dl < bestDL || (dl == bestDL && freed > bestFreed) {
+						bestDL, bestFreed = dl, freed
 					}
 				}
+				if !math.IsInf(bestDL, 1) {
+					flips = append(flips, flip{dLambda: bestDL, freed: bestFreed})
+				}
 			}
+			if len(flips) == 0 {
+				continue
+			}
+			sort.Slice(flips, func(a, b int) bool {
+				return flips[a].dLambda < flips[b].dLambda
+			})
+			var cum int64
+			targetDL := flips[len(flips)-1].dLambda
+			for _, f := range flips {
+				targetDL = f.dLambda
+				cum += f.freed
+				if cum >= overflowBytes {
+					break
+				}
+			}
+			capScale := math.Max(1, float64(mem.CapacityBytes))
+			step := targetDL*1.001 + 1e-9*maxCost/capScale
+			lambda[dom] += step
+			steered = true
 		}
 		if !steered {
 			break
 		}
 	}
 	return out
+}
+
+// greedyByRegret decides placements in descending order of per-byte
+// opportunity cost (time lost when forced off the fastest memory
+// domain, divided by footprint), allowing split placements when they
+// fit and beat the best fitting whole unit (or when no whole unit fits).
+func greedyByRegret(m *device.Machine, t workload.Task) (cost.Plan, bool) {
+	n := len(t.Stages)
+	regret := make([]float64, n)
+	order := make([]int, n)
+	for i, st := range t.Stages {
+		order[i] = i
+		bestTime := math.Inf(1)
+		bestDom := ""
+		for _, u := range m.Units {
+			if !st.Allows(u) {
+				continue
+			}
+			if tt := stageTimeOn(m, st, u); tt < bestTime {
+				bestTime, bestDom = tt, u.MemoryID
+			}
+		}
+		secondTime := math.Inf(1)
+		for _, u := range m.Units {
+			if !st.Allows(u) || u.MemoryID == bestDom {
+				continue
+			}
+			if tt := stageTimeOn(m, st, u); tt < secondTime {
+				secondTime = tt
+			}
+		}
+		if !math.IsInf(bestTime, 1) && !math.IsInf(secondTime, 1) && secondTime > bestTime {
+			foot := float64(st.Footprint)
+			if foot < 1 {
+				foot = 1
+			}
+			regret[i] = (secondTime - bestTime) / foot
+		}
+	}
+	sort.Slice(order, func(a, b int) bool {
+		ia, ib := order[a], order[b]
+		if regret[ia] != regret[ib] {
+			return regret[ia] > regret[ib]
+		}
+		if t.Stages[ia].Footprint != t.Stages[ib].Footprint {
+			return t.Stages[ia].Footprint > t.Stages[ib].Footprint
+		}
+		return ia < ib
+	})
+	remaining := map[string]int64{}
+	for _, mem := range m.Memories {
+		remaining[mem.ID] = mem.CapacityBytes
+	}
+	totalFoot := t.TotalFootprint()
+	p := cost.Plan{Placements: make([]cost.Placement, n)}
+	for _, i := range order {
+		st := t.Stages[i]
+		hasFit := false
+		bestTime := math.Inf(1)
+		var bestPl cost.Placement
+		for _, u := range m.Units {
+			if st.Allows(u) && remaining[u.MemoryID] >= st.Footprint {
+				if tt := stageTimeOn(m, st, u); tt < bestTime {
+					hasFit, bestTime = true, tt
+					bestPl = cost.Placement{Units: []string{u.ID}, Shares: []float64{1}}
+				}
+			}
+		}
+		if st.Splittable {
+			if spl, ok := SplitPlacement(m, st, totalFoot, m.Units); ok && len(spl.Units) > 1 {
+				use := placementUsage(m, st, spl)
+				fits := true
+				for dom, du := range use {
+					if du.overflow || du.bytes > remaining[dom] {
+						fits = false
+						break
+					}
+				}
+				if fits {
+					tt := stageSplitTime(m, st, spl)
+					if !hasFit || tt < bestTime {
+						hasFit, bestTime, bestPl = true, tt, spl
+					}
+				}
+			}
+		}
+		if !hasFit {
+			for _, u := range m.Units {
+				if st.Allows(u) {
+					if tt := stageTimeOn(m, st, u); tt < bestTime {
+						bestTime = tt
+						bestPl = cost.Placement{Units: []string{u.ID}, Shares: []float64{1}}
+					}
+				}
+			}
+		}
+		if len(bestPl.Units) == 0 {
+			return cost.Plan{}, false
+		}
+		for dom, du := range placementUsage(m, st, bestPl) {
+			remaining[dom] -= du.bytes
+		}
+		p.Placements[i] = bestPl
+	}
+	return p, true
 }
 
 // greedyBySize decides placements largest-footprint-first (the
