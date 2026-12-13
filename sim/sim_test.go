@@ -21,19 +21,19 @@ func TestPlannerOptimalityGap(t *testing.T) {
 	if s.Compared < 100 {
 		t.Fatalf("too few comparable cases: %d", s.Compared)
 	}
-	if s.AgreementRate < 0.80 {
-		t.Errorf("agreement rate regressed: %.3f < 0.80", s.AgreementRate)
+	if s.AgreementRate < 0.837 {
+		t.Errorf("agreement rate regressed: %.3f < 0.837", s.AgreementRate)
 	}
-	if s.MeanGap > 0.02 {
-		t.Errorf("mean gap regressed: %.4f > 0.02", s.MeanGap)
+	if s.MeanGap > 0.0084 {
+		t.Errorf("mean gap regressed: %.4f > 0.0084", s.MeanGap)
 	}
-	if s.P95Gap > 0.02 {
-		t.Errorf("p95 gap regressed: %.4f > 0.02", s.P95Gap)
+	if s.P95Gap > 0.0061 {
+		t.Errorf("p95 gap regressed: %.4f > 0.0061", s.P95Gap)
 	}
-	if s.MaxGap > 0.75 {
-		t.Errorf("max gap regressed: %.4f > 0.75", s.MaxGap)
+	if s.MaxGap > 0.05 {
+		t.Errorf("max gap regressed: %.4f > 0.05", s.MaxGap)
 	}
-	if s.BruteOnly > 2 {
-		t.Errorf("planner missed feasible plans in %d cases (> 2)", s.BruteOnly)
+	if s.BruteOnly > 0 {
+		t.Errorf("planner missed feasible plans in %d cases (> 0)", s.BruteOnly)
 	}
 }
