@@ -243,6 +243,93 @@ func TestSmemOverflowConfigRejected(t *testing.T) {
 	}
 }
 
+func TestNegativeOptionsRejected(t *testing.T) {
+	cfg := KernelConfig{BlockM: 32, BlockN: 32, BlockK: 32, NumStages: 2, NumWarps: 4}
+	for _, tc := range []struct {
+		name  string
+		opts  Options
+		field string
+		value string
+	}{
+		{"negative RegsPerThread", Options{RegsPerThread: -500}, "RegsPerThread", "-500"},
+		{"negative DTypeBytes", Options{DTypeBytes: -7}, "DTypeBytes", "-7"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, v := range All {
+				if _, err := Check(cfg, v, tc.opts); err == nil {
+					t.Errorf("Check(%s) should reject %+v", v, tc.opts)
+				} else {
+					if !strings.Contains(err.Error(), tc.field) || !strings.Contains(err.Error(), tc.value) {
+						t.Errorf("Check(%s) error should name %s and %s, got: %v", v, tc.field, tc.value, err)
+					}
+				}
+				if _, err := Estimate(cfg, v, tc.opts); err == nil {
+					t.Errorf("Estimate(%s) should reject %+v", v, tc.opts)
+				} else {
+					if !strings.Contains(err.Error(), tc.field) || !strings.Contains(err.Error(), tc.value) {
+						t.Errorf("Estimate(%s) error should name %s and %s, got: %v", v, tc.field, tc.value, err)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestZeroOptionsStillUseDefaults(t *testing.T) {
+	cfg := KernelConfig{BlockM: 32, BlockN: 32, BlockK: 32, NumStages: 2, NumWarps: 4}
+	for _, v := range All {
+		rep, err := Check(cfg, v, Options{})
+		if err != nil {
+			t.Fatalf("Check(%s) with zero Options should remain accepted: %v", v, err)
+		}
+		if !rep.Launchable() {
+			t.Errorf("%s should launch with default options, blockers: %v", v, rep.Blockers())
+		}
+		if _, err := Estimate(cfg, v, Options{}); err != nil {
+			t.Errorf("Estimate(%s) with zero Options should remain accepted: %v", v, err)
+		}
+	}
+}
+
+func TestLargePositiveRegsPerThreadStillExceedsLimit(t *testing.T) {
+	cfg := KernelConfig{BlockM: 32, BlockN: 32, BlockK: 32, NumStages: 2, NumWarps: 4}
+	for _, v := range All {
+		rep, err := Check(cfg, v, Options{RegsPerThread: 300})
+		if err != nil {
+			t.Fatalf("Check(%s): %v", v, err)
+		}
+		if rep.Launchable() {
+			t.Errorf("%s should reject RegsPerThread=300 as over the hardware limit", v)
+		}
+		found := false
+		for _, b := range rep.Blockers() {
+			if b.Resource == "registers" && b.Required == 300 {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s blockers should include registers required=300, got %v", v, rep.Blockers())
+		}
+	}
+}
+
+func TestNegativeOptionsPropagateThroughCrossVendorEntries(t *testing.T) {
+	cfg := KernelConfig{BlockM: 32, BlockN: 32, BlockK: 32, NumStages: 2, NumWarps: 4}
+	opts := Options{RegsPerThread: -1}
+	if _, err := CrossVendorFeasibility(cfg, opts); err == nil {
+		t.Error("CrossVendorFeasibility should propagate invalid Options")
+	}
+	if _, err := CrossVendorOccupancy(cfg, opts); err == nil {
+		t.Error("CrossVendorOccupancy should propagate invalid Options")
+	}
+	if _, err := FirstVendorOnly(cfg, NVIDIA, AMDCDNA, opts); err == nil {
+		t.Error("FirstVendorOnly should propagate invalid Options")
+	}
+	if _, err := OccupancyGap(cfg, NVIDIA, AMDCDNA, opts); err == nil {
+		t.Error("OccupancyGap should propagate invalid Options")
+	}
+}
+
 func TestMatrixCoreFacts(t *testing.T) {
 	for _, v := range All {
 		ok, err := SupportsMMA(v, 16, 16, 16)

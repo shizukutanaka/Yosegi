@@ -233,6 +233,16 @@ func (o Options) dtypeBytes() int {
 	return 2
 }
 
+func (o Options) validate() error {
+	if o.RegsPerThread < 0 {
+		return fmt.Errorf("invalid Options: RegsPerThread must be >= 0, got %d", o.RegsPerThread)
+	}
+	if o.DTypeBytes < 0 {
+		return fmt.Errorf("invalid Options: DTypeBytes must be >= 0, got %d", o.DTypeBytes)
+	}
+	return nil
+}
+
 // ResourceCheck is one per-block resource against its hard limit.
 type ResourceCheck struct {
 	Resource string // "shared_mem" | "threads" | "registers"
@@ -279,6 +289,9 @@ func Check(cfg KernelConfig, v ID, opts Options) (Feasibility, error) {
 	if err != nil {
 		return Feasibility{}, err
 	}
+	if err := opts.validate(); err != nil {
+		return Feasibility{}, err
+	}
 	if err := cfg.validate(opts.dtypeBytes(), p.WarpSize); err != nil {
 		return Feasibility{}, err
 	}
@@ -308,6 +321,9 @@ type Occupancy struct {
 func Estimate(cfg KernelConfig, v ID, opts Options) (Occupancy, error) {
 	p, err := Lookup(v)
 	if err != nil {
+		return Occupancy{}, err
+	}
+	if err := opts.validate(); err != nil {
 		return Occupancy{}, err
 	}
 	if err := cfg.validate(opts.dtypeBytes(), p.WarpSize); err != nil {
