@@ -182,6 +182,47 @@ func TestBlockDimWarnings(t *testing.T) {
 	}
 }
 
+func TestBlockDimWarningsNegativeDimsRejected(t *testing.T) {
+	cases := []struct {
+		name  string
+		cfg   KernelConfig
+		field string
+		value string
+	}{
+		{"negative multiple BlockM", KernelConfig{BlockM: -64, BlockN: 32, BlockK: 32, NumStages: 2, NumWarps: 4}, "BlockM", "-64"},
+		{"negative non-multiple BlockM", KernelConfig{BlockM: -33, BlockN: 32, BlockK: 32, NumStages: 2, NumWarps: 4}, "BlockM", "-33"},
+		{"negative BlockN", KernelConfig{BlockM: 32, BlockN: -32, BlockK: 32, NumStages: 2, NumWarps: 4}, "BlockN", "-32"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, v := range All {
+				warnings, err := BlockDimWarnings(tc.cfg, v)
+				if err == nil {
+					t.Errorf("BlockDimWarnings(%s) should reject %s=%s, got warnings %v", v, tc.field, tc.value, warnings)
+				} else if !strings.Contains(err.Error(), tc.field) || !strings.Contains(err.Error(), tc.value) {
+					t.Errorf("BlockDimWarnings(%s) error should name %s and %s, got: %v", v, tc.field, tc.value, err)
+				}
+				if len(warnings) != 0 {
+					t.Errorf("BlockDimWarnings(%s) should not return warnings for invalid negative dims, got %v", v, warnings)
+				}
+			}
+		})
+	}
+}
+
+func TestBlockDimWarningsZeroDimUnchanged(t *testing.T) {
+	cfg := KernelConfig{BlockM: 0, BlockN: 64, BlockK: 32, NumStages: 2, NumWarps: 4}
+	for _, v := range All {
+		warnings, err := BlockDimWarnings(cfg, v)
+		if err != nil {
+			t.Errorf("BlockDimWarnings(%s) with zero BlockM should remain accepted: %v", v, err)
+		}
+		if len(warnings) != 0 {
+			t.Errorf("BlockDimWarnings(%s) with zero BlockM should remain warning-free, got %v", v, warnings)
+		}
+	}
+}
+
 func TestZeroConfigRejected(t *testing.T) {
 	// An all-zero KernelConfig is not launchable: threads 0 and
 	// shared_mem 0 must not silently pass the hard-limit gate.
