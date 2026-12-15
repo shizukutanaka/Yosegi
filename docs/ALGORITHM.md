@@ -30,7 +30,9 @@ A machine is:
 Micro-benchmark results enter through `Microbench` records
 (unit ID + measured compute rate / local-domain bandwidth / storage
 rate) and `ApplyMicrobench`, which returns an updated machine
-(the receiver is not mutated). A machine **signature** (sorted unit
+(the receiver is not mutated). A storage-rate record may name its
+exact target with `storage_id`; when omitted it retains the original
+fastest-storage meaning. A machine **signature** (sorted unit
 IDs with kinds, capacities, rounded rates, power cap) identifies
 the configuration for tuner records.
 

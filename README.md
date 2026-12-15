@@ -103,9 +103,13 @@ go test ./...                    # full test suite
 
 `plan -machine/-task` reads only local files you own; `-bench` takes a
 JSON array of `Microbench` records (`unit_id`, `compute_rate`,
-`sustained_rate`, `memory_bandwidth_bytes_sec`) and applies them
-before planning. Misspelled fields, unknown unit IDs and dangling
-memory references are errors that name the file, not silent defaults.
+`sustained_rate`, `memory_bandwidth_bytes_sec`,
+`storage_read_bytes_sec`) and applies them before planning. A storage
+measurement can name its exact device with optional `storage_id`;
+without it, the record keeps the original meaning of measuring the
+machine's fastest storage. Misspelled fields, unknown unit or storage
+IDs and dangling memory references are errors that name the file, not
+silent defaults.
 
 As a library:
 

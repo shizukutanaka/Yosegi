@@ -199,6 +199,11 @@ func runPlanCmd(w io.Writer, args []string) error {
 			if _, ok := m.Unit(r.UnitID); !ok {
 				return fmt.Errorf("%s: unknown unit_id %q", *benchPath, r.UnitID)
 			}
+			if r.StorageID != "" {
+				if _, ok := m.Storage(r.StorageID); !ok {
+					return fmt.Errorf("%s: unknown storage_id %q", *benchPath, r.StorageID)
+				}
+			}
 		}
 		m = m.ApplyMicrobench(bench)
 		if len(m.Storages) == 0 {
