@@ -1,6 +1,8 @@
 package device
 
 import (
+	"bytes"
+	"encoding/json"
 	"math"
 	"testing"
 )
@@ -127,6 +129,87 @@ func TestApplyMicrobenchStorageRead(t *testing.T) {
 	}
 	if got := out6.FastestStorageRead(); got != 3e9 {
 		t.Fatalf("fastest read after repeated measurement: %v", got)
+	}
+}
+
+func TestApplyMicrobenchStorageTargetID(t *testing.T) {
+	m := testMachine()
+	m.Storages = []Storage{
+		{ID: "nvme", Name: "NVMe", ReadBytesSec: 3.5e9, WriteBytesSec: 3e9},
+		{ID: "hdd", Name: "HDD", ReadBytesSec: 2e8, WriteBytesSec: 1.8e8},
+	}
+
+	// An explicit target can be the slower device. The measurement is
+	// retained there and never redirected to the fastest device.
+	out := m.ApplyMicrobench([]Microbench{{UnitID: "gpu", StorageRead: 1.5e8, StorageID: "hdd"}})
+	if out.Storages[0].ReadBytesSec != 3.5e9 {
+		t.Fatalf("targeted slow-storage measurement must not touch nvme: %v", out.Storages[0].ReadBytesSec)
+	}
+	if out.Storages[1].ReadBytesSec != 1.5e8 {
+		t.Fatalf("targeted slow-storage measurement not retained on hdd: %v", out.Storages[1].ReadBytesSec)
+	}
+	if got := out.FastestStorageRead(); got != 3.5e9 {
+		t.Fatalf("fastest read must still come from nvme: %v", got)
+	}
+
+	// Distinct targets can be measured in one bench file; neither
+	// measurement overwrites or discards the other's target.
+	out2 := m.ApplyMicrobench([]Microbench{
+		{UnitID: "gpu", StorageRead: 4e9, StorageID: "nvme"},
+		{UnitID: "gpu", StorageRead: 1.7e8, StorageID: "hdd"},
+	})
+	if out2.Storages[0].ReadBytesSec != 4e9 || out2.Storages[1].ReadBytesSec != 1.7e8 {
+		t.Fatalf("distinct storage targets not preserved: %+v", out2.Storages)
+	}
+
+	// An unknown explicit target is not a silent fastest-storage
+	// measurement: both devices keep their modelled rates.
+	out3 := m.ApplyMicrobench([]Microbench{{UnitID: "gpu", StorageRead: 9e9, StorageID: "missing"}})
+	if out3.Storages[0].ReadBytesSec != 3.5e9 || out3.Storages[1].ReadBytesSec != 2e8 {
+		t.Fatalf("unknown storage target must not fall back to fastest: %+v", out3.Storages)
+	}
+}
+
+func TestMicrobenchStorageJSONCompatibility(t *testing.T) {
+	// The pre-extension format had no storage_id. It still loads, with
+	// an empty target, and keeps its original fastest-storage meaning.
+	legacyJSON := `[{"unit_id":"gpu","storage_read_bytes_sec":2800000000,"measured_at":"2026-12-15T00:00:00Z","source":"fio"}]`
+	var legacy []Microbench
+	if err := json.Unmarshal([]byte(legacyJSON), &legacy); err != nil {
+		t.Fatalf("legacy microbench record rejected: %v", err)
+	}
+	if len(legacy) != 1 || legacy[0].StorageID != "" {
+		t.Fatalf("legacy record must decode with an empty storage target: %+v", legacy)
+	}
+	m := testMachine()
+	m.Storages = []Storage{
+		{ID: "nvme", Name: "NVMe", ReadBytesSec: 3.5e9, WriteBytesSec: 3e9},
+		{ID: "hdd", Name: "HDD", ReadBytesSec: 2e8, WriteBytesSec: 1.8e8},
+	}
+	out := m.ApplyMicrobench(legacy)
+	if out.Storages[0].ReadBytesSec != 2.8e9 || out.Storages[1].ReadBytesSec != 2e8 {
+		t.Fatalf("legacy fastest-storage semantics changed: %+v", out.Storages)
+	}
+
+	// The extended format round-trips the explicit target.
+	targeted := Microbench{UnitID: "gpu", StorageRead: 1.5e8, StorageID: "hdd", MeasuredAt: "2026-12-15T00:00:00Z", Source: "fio"}
+	data, err := json.Marshal([]Microbench{targeted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(data, []byte(`"storage_id":"hdd"`)) {
+		t.Fatalf("extended record did not write storage_id: %s", data)
+	}
+	var decoded []Microbench
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatalf("extended microbench record rejected: %v", err)
+	}
+	if len(decoded) != 1 || decoded[0] != targeted {
+		t.Fatalf("extended record did not round-trip: %+v", decoded)
+	}
+	out2 := m.ApplyMicrobench(decoded)
+	if out2.Storages[1].ReadBytesSec != 1.5e8 {
+		t.Fatalf("decoded explicit target did not retain the measurement on hdd: %+v", out2.Storages)
 	}
 }
 

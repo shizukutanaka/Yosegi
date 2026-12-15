@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/shizukutanaka/Yosegi/device"
 	"github.com/shizukutanaka/Yosegi/planner"
 	"github.com/shizukutanaka/Yosegi/profiles"
 )
@@ -125,6 +126,46 @@ func TestPlanNotesUnappliedStorageRead(t *testing.T) {
 	}
 }
 
+func TestReadJSONAcceptsLegacyMicrobenchStorageRecord(t *testing.T) {
+	dir := t.TempDir()
+	path := writeFile(t, dir, "legacy-bench.json",
+		`[{"unit_id":"gpu0","storage_read_bytes_sec":2800000000,"measured_at":"2026-12-15T00:00:00Z","source":"fio"}]`)
+	var records []device.Microbench
+	if err := readJSON(path, &records); err != nil {
+		t.Fatalf("legacy bench record rejected by the CLI reader: %v", err)
+	}
+	if len(records) != 1 || records[0].UnitID != "gpu0" || records[0].StorageRead != 2.8e9 || records[0].StorageID != "" {
+		t.Fatalf("legacy bench record did not retain its original meaning: %+v", records)
+	}
+}
+
+func TestPlanAcceptsExplicitNonFastestStorageTarget(t *testing.T) {
+	dir, _, tp := templateFiles(t)
+	machine := writeFile(t, dir, "multi-storage.json",
+		`{"name":"multi","units":[{"id":"c","kind":"cpu","compute_rate":1000000000000,"memory_id":"ram"}],`+
+			`"memories":[{"id":"ram","capacity_bytes":68719476736,"bandwidth_bytes_sec":90000000000}],`+
+			`"storages":[{"id":"nvme","read_bytes_sec":3500000000,"write_bytes_sec":3000000000},`+
+			`{"id":"hdd","read_bytes_sec":200000000,"write_bytes_sec":180000000}]}`)
+	bench := writeFile(t, dir, "btarget.json",
+		`[{"unit_id":"c","storage_id":"hdd","storage_read_bytes_sec":150000000,"source":"test"}]`)
+
+	var targeted, baseline bytes.Buffer
+	if err := runPlanCmd(&targeted, []string{"-machine", machine, "-task", tp, "-bench", bench, "-top", "1"}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(targeted.String(), "not applied") {
+		t.Fatalf("known explicit storage target reported as unapplied:\n%s", targeted.String())
+	}
+	if err := runPlanCmd(&baseline, []string{"-machine", machine, "-task", tp, "-top", "1"}); err != nil {
+		t.Fatal(err)
+	}
+	// hdd is not the fastest storage, so this measurement must not
+	// change the plan through the legacy fastest-storage path.
+	if targeted.String() != baseline.String() {
+		t.Fatalf("slow-target measurement leaked into fastest-storage planning:\n got: %s\nwant: %s", targeted.String(), baseline.String())
+	}
+}
+
 func TestPlanRejectsBadInputWithFileName(t *testing.T) {
 	dir, mp, tp := templateFiles(t)
 	cases := []struct {
@@ -139,6 +180,8 @@ func TestPlanRejectsBadInputWithFileName(t *testing.T) {
 			`bad.json: invalid machine: unit c: unknown memory domain "nope"`},
 		{"unknown bench unit", []string{"-machine", mp, "-task", tp, "-bench", writeFile(t, dir, "b.json", `[{"unit_id":"gpu9","compute_rate":1}]`)},
 			`b.json: unknown unit_id "gpu9"`},
+		{"unknown bench storage", []string{"-machine", mp, "-task", tp, "-bench", writeFile(t, dir, "bsid.json", `[{"unit_id":"gpu0","storage_id":"missing","storage_read_bytes_sec":1}]`)},
+			`bsid.json: unknown storage_id "missing"`},
 		{"negative bench rate", []string{"-machine", mp, "-task", tp, "-bench", writeFile(t, dir, "bneg.json", `[{"unit_id":"gpu0","compute_rate":-1}]`)},
 			`bneg.json: invalid bench record 0: microbench gpu0: compute_rate must be finite and >= 0`},
 		{"negative power cap", []string{"-machine", writeFile(t, dir, "negcap.json",

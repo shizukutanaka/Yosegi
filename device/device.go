@@ -168,6 +168,16 @@ func (m *Machine) Memory(id string) (Memory, bool) {
 	return *mem, true
 }
 
+// Storage returns the storage device with the given ID.
+func (m *Machine) Storage(id string) (Storage, bool) {
+	for _, s := range m.Storages {
+		if s.ID == id {
+			return s, true
+		}
+	}
+	return Storage{}, false
+}
+
 // Transfer returns (bandwidth, latency) for moving data between two
 // memory domains. Same domain: effectively free (bandwidth = +Inf is
 // reported as 0 with ok flag semantics handled by callers via
@@ -246,7 +256,8 @@ type Microbench struct {
 	ComputeRate     float64 `json:"compute_rate,omitempty"`
 	SustainedRate   float64 `json:"sustained_rate,omitempty"`
 	MemoryBandwidth float64 `json:"memory_bandwidth_bytes_sec,omitempty"` // of the unit's local domain
-	StorageRead     float64 `json:"storage_read_bytes_sec,omitempty"`     // of the machine's fastest storage (see ApplyMicrobench)
+	StorageRead     float64 `json:"storage_read_bytes_sec,omitempty"`     // of StorageID, or the machine's fastest storage when StorageID is empty
+	StorageID       string  `json:"storage_id,omitempty"`                 // exact storage device measured; empty keeps the legacy fastest-storage target
 	MeasuredAt      string  `json:"measured_at,omitempty"`                // RFC3339, informational
 	Source          string  `json:"source,omitempty"`                     // harness that produced it
 }
@@ -279,20 +290,24 @@ func (r Microbench) Validate() []string {
 
 // ApplyMicrobench folds measured values into the machine, returning a
 // copy (the receiver is not mutated). Unknown unit IDs are ignored.
-// A record names a unit, not a storage, so StorageRead is defined as
-// the measured read rate of the machine's fastest storage — the only
-// storage rate the cost model ever reads (FastestStorageRead), and in
-// practice the machine's one data drive. Like the other fields it
-// replaces the modelled value outright: a measurement beats an
-// estimate in both directions. The target entry is fixed once, from
-// the machine as surveyed, before any record is applied: every
-// record's StorageRead measures that same physical device, so when
-// several records carry one, the last wins — a record must never land
-// on a different device just because an earlier record already
-// replaced the fastest entry's rate. A machine with no modelled
-// storage has nothing to attach the measurement to (a storage entry
-// also carries a write rate, which a read measurement says nothing
-// about), so the value is left unapplied there.
+// A record still names a unit because every measurement record does;
+// StorageID optionally names the exact storage device StorageRead
+// measured. A named target is never redirected: if it is absent from
+// the machine, the value is left unapplied rather than written to the
+// fastest storage. An empty StorageID keeps the original format's
+// meaning: the measured read rate of the machine's fastest storage —
+// the only storage rate the cost model ever reads (FastestStorageRead),
+// and in practice the machine's one data drive. Like the other fields
+// a measurement replaces the modelled value outright: a measurement
+// beats an estimate in both directions. The legacy target entry is
+// fixed once, from the machine as surveyed, before any record is
+// applied: every untargeted record's StorageRead measures that same
+// physical device, so when several records carry one, the last wins —
+// a record must never land on a different device just because an
+// earlier record already replaced the fastest entry's rate. A machine
+// with no modelled storage has nothing to attach the measurement to
+// (a storage entry also carries a write rate, which a read measurement
+// says nothing about), so the value is left unapplied there.
 func (m Machine) ApplyMicrobench(results []Microbench) Machine {
 	out := m
 	out.units, out.memories, out.links = nil, nil, nil
@@ -308,6 +323,10 @@ func (m Machine) ApplyMicrobench(results []Microbench) Machine {
 		memByID[out.Memories[i].ID] = &out.Memories[i]
 	}
 	storageTarget := fastestStorageIndex(m.Storages)
+	storageIndexByID := map[string]int{}
+	for i := range out.Storages {
+		storageIndexByID[out.Storages[i].ID] = i
+	}
 	for _, r := range results {
 		u, ok := byUnit[r.UnitID]
 		if !ok {
@@ -324,8 +343,18 @@ func (m Machine) ApplyMicrobench(results []Microbench) Machine {
 				mem.BandwidthBytesSec = r.MemoryBandwidth
 			}
 		}
-		if r.StorageRead > 0 && storageTarget >= 0 {
-			out.Storages[storageTarget].ReadBytesSec = r.StorageRead
+		if r.StorageRead > 0 {
+			target := storageTarget
+			if r.StorageID != "" {
+				var ok bool
+				target, ok = storageIndexByID[r.StorageID]
+				if !ok {
+					target = -1
+				}
+			}
+			if target >= 0 {
+				out.Storages[target].ReadBytesSec = r.StorageRead
+			}
 		}
 	}
 	return out
