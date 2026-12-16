@@ -210,16 +210,78 @@ func TestBlockDimWarningsNegativeDimsRejected(t *testing.T) {
 	}
 }
 
-func TestBlockDimWarningsZeroDimUnchanged(t *testing.T) {
-	cfg := KernelConfig{BlockM: 0, BlockN: 64, BlockK: 32, NumStages: 2, NumWarps: 4}
-	for _, v := range All {
-		warnings, err := BlockDimWarnings(cfg, v)
-		if err != nil {
-			t.Errorf("BlockDimWarnings(%s) with zero BlockM should remain accepted: %v", v, err)
-		}
-		if len(warnings) != 0 {
-			t.Errorf("BlockDimWarnings(%s) with zero BlockM should remain warning-free, got %v", v, warnings)
-		}
+func TestBlockDimWarningsZeroDimsRejected(t *testing.T) {
+	cases := []struct {
+		name  string
+		cfg   KernelConfig
+		field string
+	}{
+		{"zero BlockM", KernelConfig{BlockM: 0, BlockN: 64, BlockK: 32, NumStages: 2, NumWarps: 4}, "BlockM"},
+		{"zero BlockN", KernelConfig{BlockM: 64, BlockN: 0, BlockK: 32, NumStages: 2, NumWarps: 4}, "BlockN"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, v := range All {
+				warnings, err := BlockDimWarnings(tc.cfg, v)
+				if err == nil {
+					t.Errorf("BlockDimWarnings(%s) should reject %s=0, got warnings %v", v, tc.field, warnings)
+				} else if !strings.Contains(err.Error(), tc.field) || !strings.Contains(err.Error(), "0") {
+					t.Errorf("BlockDimWarnings(%s) error should name %s and 0, got: %v", v, tc.field, err)
+				}
+				if len(warnings) != 0 {
+					t.Errorf("BlockDimWarnings(%s) should not return warnings for invalid zero dims, got %v", v, warnings)
+				}
+			}
+		})
+	}
+}
+
+func TestInvalidBlockDimsRejectedAcrossPublicEntries(t *testing.T) {
+	cases := []struct {
+		name  string
+		cfg   KernelConfig
+		field string
+		value string
+	}{
+		{"negative BlockM", KernelConfig{BlockM: -64, BlockN: 32, BlockK: 32, NumStages: 2, NumWarps: 4}, "BlockM", "-64"},
+		{"zero BlockM", KernelConfig{BlockM: 0, BlockN: 32, BlockK: 32, NumStages: 2, NumWarps: 4}, "BlockM", "0"},
+		{"negative BlockN", KernelConfig{BlockM: 32, BlockN: -32, BlockK: 32, NumStages: 2, NumWarps: 4}, "BlockN", "-32"},
+		{"zero BlockN", KernelConfig{BlockM: 32, BlockN: 0, BlockK: 32, NumStages: 2, NumWarps: 4}, "BlockN", "0"},
+		{"negative BlockK", KernelConfig{BlockM: 32, BlockN: 32, BlockK: -32, NumStages: 2, NumWarps: 4}, "BlockK", "-32"},
+		{"zero BlockK", KernelConfig{BlockM: 32, BlockN: 32, BlockK: 0, NumStages: 2, NumWarps: 4}, "BlockK", "0"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			entries := []struct {
+				name  string
+				check func() error
+			}{
+				{"Check", func() error { _, err := Check(tc.cfg, NVIDIA, Options{}); return err }},
+				{"Estimate", func() error { _, err := Estimate(tc.cfg, NVIDIA, Options{}); return err }},
+				{"CrossVendorFeasibility", func() error { _, err := CrossVendorFeasibility(tc.cfg, Options{}); return err }},
+				{"CrossVendorOccupancy", func() error { _, err := CrossVendorOccupancy(tc.cfg, Options{}); return err }},
+				{"FirstVendorOnly", func() error { _, err := FirstVendorOnly(tc.cfg, NVIDIA, AMDCDNA, Options{}); return err }},
+				{"OccupancyGap", func() error { _, err := OccupancyGap(tc.cfg, NVIDIA, AMDCDNA, Options{}); return err }},
+				{"BlockDimWarnings", func() error { _, err := BlockDimWarnings(tc.cfg, NVIDIA); return err }},
+			}
+			for _, entry := range entries {
+				err := entry.check()
+				if err == nil {
+					t.Errorf("%s should reject %s=%s", entry.name, tc.field, tc.value)
+				} else if !strings.Contains(err.Error(), tc.field) || !strings.Contains(err.Error(), tc.value) {
+					t.Errorf("%s error should name %s and %s, got: %v", entry.name, tc.field, tc.value, err)
+				}
+			}
+		})
+	}
+}
+
+func TestBlockDimWarningsRejectsOtherInvalidConfigFields(t *testing.T) {
+	cfg := KernelConfig{BlockM: 32, BlockN: 32, BlockK: 32, NumStages: 0, NumWarps: 4}
+	if warnings, err := BlockDimWarnings(cfg, NVIDIA); err == nil {
+		t.Errorf("BlockDimWarnings should reject zero NumStages, got warnings %v", warnings)
+	} else if !strings.Contains(err.Error(), "NumStages") {
+		t.Errorf("BlockDimWarnings error should name NumStages, got: %v", err)
 	}
 }
 
