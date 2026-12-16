@@ -448,16 +448,8 @@ func BlockDimWarnings(cfg KernelConfig, v ID) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, d := range []struct {
-		name string
-		v    int
-	}{
-		{"BlockM", cfg.BlockM},
-		{"BlockN", cfg.BlockN},
-	} {
-		if d.v < 0 {
-			return nil, fmt.Errorf("invalid KernelConfig: %s must be > 0, got %d", d.name, d.v)
-		}
+	if err := cfg.validate(Options{}.dtypeBytes(), p.WarpSize); err != nil {
+		return nil, err
 	}
 	var out []string
 	for _, d := range []int{cfg.BlockM, cfg.BlockN} {
