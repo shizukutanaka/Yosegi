@@ -168,6 +168,9 @@ func validateRecord(rec Record) []string {
 	if rec.WinnerID == "" {
 		problems = append(problems, "empty winner ID")
 	}
+	if rec.WinnerID != rec.Winner.ID() {
+		problems = append(problems, fmt.Sprintf("winner ID %q does not match winner plan ID %q", rec.WinnerID, rec.Winner.ID()))
+	}
 	for _, problem := range rec.Winner.Validate() {
 		problems = append(problems, "winner: "+problem)
 	}
@@ -230,7 +233,12 @@ func LoadStore(path string) (*Store, error) {
 		if key == "" {
 			return nil, fmt.Errorf("parse tuner store: empty record key")
 		}
-		if problems := validateRecord(s.Records[key]); len(problems) > 0 {
+		rec := s.Records[key]
+		problems := validateRecord(rec)
+		if rec.TaskSignature != key {
+			problems = append(problems, fmt.Sprintf("task signature %q does not match record key %q", rec.TaskSignature, key))
+		}
+		if len(problems) > 0 {
 			return nil, fmt.Errorf("parse tuner store: record %q: %s", key, strings.Join(problems, "; "))
 		}
 	}
