@@ -32,6 +32,62 @@ func TestSignatureStableAndSensitive(t *testing.T) {
 	}
 }
 
+func TestSignatureCoversFullMachineModel(t *testing.T) {
+	base := testMachine()
+	base.Memories = append(base.Memories,
+		Memory{ID: "ram", CapacityBytes: 16 << 30, BandwidthBytesSec: 45e9},
+		Memory{ID: "spare", CapacityBytes: 8 << 30, BandwidthBytesSec: 20e9},
+	)
+	base.Units = append(base.Units, Unit{ID: "cpu", Kind: KindCPU, ComputeRate: 1e12, MemoryID: "ram"})
+	base.Links = []Link{{FromMemory: "vram", ToMemory: "ram", BandwidthBytesSec: 25e9, LatencySec: 2e-6}}
+	base.Storages = []Storage{{ID: "nvme", ReadBytesSec: 3.5e9, WriteBytesSec: 3e9}}
+
+	cases := []struct {
+		name string
+		mut  func(*Machine)
+	}{
+		{name: "unit sustained rate", mut: func(m *Machine) { m.Units[0].SustainedRate = 20e12 }},
+		{name: "unit thermal tau", mut: func(m *Machine) { m.Units[0].ThermalTauSec = 10 }},
+		{name: "unit active power", mut: func(m *Machine) { m.Units[0].PowerActiveW = 250 }},
+		{name: "memory bandwidth", mut: func(m *Machine) { m.Memories[0].BandwidthBytesSec = 300e9 }},
+		{name: "memory latency", mut: func(m *Machine) { m.Memories[0].LatencySec = 1e-7 }},
+		{name: "spare memory capacity", mut: func(m *Machine) { m.Memories[2].CapacityBytes++ }},
+		{name: "storage read rate", mut: func(m *Machine) { m.Storages[0].ReadBytesSec = 4e9 }},
+		{name: "link bandwidth", mut: func(m *Machine) { m.Links[0].BandwidthBytesSec = 30e9 }},
+		{name: "link latency", mut: func(m *Machine) { m.Links[0].LatencySec = 3e-6 }},
+	}
+	clone := func() Machine {
+		changed := base
+		changed.Units = append([]Unit(nil), base.Units...)
+		changed.Memories = append([]Memory(nil), base.Memories...)
+		changed.Links = append([]Link(nil), base.Links...)
+		changed.Storages = append([]Storage(nil), base.Storages...)
+		changed.units, changed.memories, changed.links = nil, nil, nil
+		return changed
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			changed := clone()
+			tc.mut(&changed)
+			if base.Signature() == changed.Signature() {
+				t.Fatalf("%s must change the machine signature", tc.name)
+			}
+		})
+	}
+
+	reordered := clone()
+	for i, j := 0, len(reordered.Units)-1; i < j; i, j = i+1, j-1 {
+		reordered.Units[i], reordered.Units[j] = reordered.Units[j], reordered.Units[i]
+	}
+	for i, j := 0, len(reordered.Memories)-1; i < j; i, j = i+1, j-1 {
+		reordered.Memories[i], reordered.Memories[j] = reordered.Memories[j], reordered.Memories[i]
+	}
+	reordered.Links[0].FromMemory, reordered.Links[0].ToMemory = reordered.Links[0].ToMemory, reordered.Links[0].FromMemory
+	if base.Signature() != reordered.Signature() {
+		t.Fatal("semantically irrelevant slice order and link direction must not change the machine signature")
+	}
+}
+
 func TestApplyMicrobench(t *testing.T) {
 	m := testMachine()
 	out := m.ApplyMicrobench([]Microbench{

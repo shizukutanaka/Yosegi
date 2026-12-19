@@ -156,6 +156,34 @@ func TestStoreRoundTripAndSignatureFallback(t *testing.T) {
 	}
 }
 
+func TestLookupMissesAfterMemoryBandwidthRemeasurement(t *testing.T) {
+	m, task := machineAndTask()
+	path := filepath.Join(t.TempDir(), "tuned.json")
+	st, err := LoadStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cands := []Candidate{measured(planFor("a", 1), 10)}
+	if w := st.Commit(m, task, cands); w != 0 {
+		t.Fatalf("commit winner: got %d", w)
+	}
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	st2, err := LoadStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := st2.Lookup(m, task); !ok {
+		t.Fatal("baseline lookup must hit before re-measurement")
+	}
+
+	remeasured := m.ApplyMicrobench([]device.Microbench{{UnitID: "a", MemoryBandwidth: 300e9}})
+	if _, ok := st2.Lookup(&remeasured, task); ok {
+		t.Fatal("memory-bandwidth re-measurement must invalidate the persisted winner")
+	}
+}
+
 func writeStoreFile(t *testing.T, content string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "tuned.json")

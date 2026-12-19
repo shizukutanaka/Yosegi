@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -223,28 +224,50 @@ func (m *Machine) ActivePower(unitIDs []string) float64 {
 }
 
 // Signature identifies a machine configuration for tuner records: the
-// sorted unit IDs with capacities and (rounded) measured rates, plus
-// memory capacities and the power cap. A tuned winner measured on one
-// signature must never be applied to another — when hardware or its
-// measured profile changes, planning falls back to estimates.
+// sorted unit, memory, storage, and link facts with capacities and
+// (rounded) measured rates, plus the power cap. A tuned winner measured
+// on one signature must never be applied to another — when hardware or
+// its measured profile changes, planning falls back to estimates.
 func (m *Machine) Signature() string {
-	m.index()
-	var parts []string
-	ids := make([]string, 0, len(m.units))
-	for id := range m.units {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	for _, id := range ids {
-		u := m.units[id]
-		memCap := int64(0)
-		if mem, ok := m.memories[u.MemoryID]; ok {
-			memCap = mem.CapacityBytes
+	number := func(v float64) string {
+		if v == 0 {
+			return "0"
 		}
-		parts = append(parts, fmt.Sprintf("%s:%s:cap=%d:rate=%.0f:sust=%.0f",
-			u.ID, u.Kind, memCap, u.ComputeRate, u.EffectiveRate(math.Inf(1))))
+		return strconv.FormatFloat(v, 'g', 12, 64)
 	}
-	return strings.Join(parts, "|") + fmt.Sprintf(":capW=%.0f", m.PowerCapW)
+	unitParts := make([]string, 0, len(m.Units))
+	for _, u := range m.Units {
+		unitParts = append(unitParts, fmt.Sprintf("unit(id=%q,kind=%q,mem=%q,rate=%s,sust=%s,tau=%s,activeW=%s,idleW=%s)",
+			u.ID, u.Kind, u.MemoryID, number(u.ComputeRate), number(u.SustainedRate), number(u.ThermalTauSec), number(u.PowerActiveW), number(u.PowerIdleW)))
+	}
+	sort.Strings(unitParts)
+	memoryParts := make([]string, 0, len(m.Memories))
+	for _, mem := range m.Memories {
+		memoryParts = append(memoryParts, fmt.Sprintf("memory(id=%q,cap=%d,bw=%s,lat=%s)",
+			mem.ID, mem.CapacityBytes, number(mem.BandwidthBytesSec), number(mem.LatencySec)))
+	}
+	sort.Strings(memoryParts)
+	storageParts := make([]string, 0, len(m.Storages))
+	for _, storage := range m.Storages {
+		storageParts = append(storageParts, fmt.Sprintf("storage(id=%q,read=%s,write=%s,cap=%d)",
+			storage.ID, number(storage.ReadBytesSec), number(storage.WriteBytesSec), storage.CapacityBytes))
+	}
+	sort.Strings(storageParts)
+	linkParts := make([]string, 0, len(m.Links))
+	for _, link := range m.Links {
+		from, to := link.FromMemory, link.ToMemory
+		if from > to {
+			from, to = to, from
+		}
+		linkParts = append(linkParts, fmt.Sprintf("link(from=%q,to=%q,bw=%s,lat=%s)",
+			from, to, number(link.BandwidthBytesSec), number(link.LatencySec)))
+	}
+	sort.Strings(linkParts)
+	return "units={" + strings.Join(unitParts, ";") +
+		"}|memories={" + strings.Join(memoryParts, ";") +
+		"}|storages={" + strings.Join(storageParts, ";") +
+		"}|links={" + strings.Join(linkParts, ";") +
+		"}|capW=" + number(m.PowerCapW)
 }
 
 // Microbench is one measured device profile: the import format for
