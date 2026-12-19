@@ -171,6 +171,16 @@ func validateRecord(rec Record) []string {
 	if rec.WinnerID != rec.Winner.ID() {
 		problems = append(problems, fmt.Sprintf("winner ID %q does not match winner plan ID %q", rec.WinnerID, rec.Winner.ID()))
 	}
+	hasWinnerMeasurement := false
+	for _, ms := range rec.Measurements {
+		if ms.PlanID == rec.WinnerID {
+			hasWinnerMeasurement = true
+			break
+		}
+	}
+	if rec.WinnerID != "" && !hasWinnerMeasurement {
+		problems = append(problems, fmt.Sprintf("winner ID %q has no matching measurement", rec.WinnerID))
+	}
 	for _, problem := range rec.Winner.Validate() {
 		problems = append(problems, "winner: "+problem)
 	}

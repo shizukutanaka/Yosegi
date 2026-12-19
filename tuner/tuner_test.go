@@ -268,6 +268,8 @@ func TestLoadStoreRejectsInternallyInconsistentRecords(t *testing.T) {
 	}{
 		{name: "winner ID does not match winner plan", old: `"winner_id":"cpu:1.000"`, new: `"winner_id":"FORGED-ID"`, want: `winner ID "FORGED-ID" does not match winner plan ID "cpu:1.000"`},
 		{name: "record key does not match task signature", old: `"records":{"sig"`, new: `"records":{"other-sig"`, want: `task signature "sig" does not match record key "other-sig"`},
+		{name: "winner has no measurements", old: `"measurements":[{"plan_id":"cpu:1.000","seconds":1,"throughput":2,"state":"done","acceptance":0.7}]`, new: `"measurements":[]`, want: `winner ID "cpu:1.000" has no matching measurement`},
+		{name: "winner measurement plan ID missing", old: `"plan_id":"cpu:1.000"`, new: `"plan_id":"cpu:2.000"`, want: `winner ID "cpu:1.000" has no matching measurement`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -417,5 +419,51 @@ func TestTuneRejectsCorruptMeasurementsAtEntry(t *testing.T) {
 				t.Fatalf("saved record must pass strict reload: %v", err)
 			}
 		})
+	}
+}
+
+func TestTuneStoreRoundTripPreservesWinnerMeasurement(t *testing.T) {
+	m, task := machineAndTask()
+	plans := []cost.Plan{planFor("a", 1), planFor("b", 1)}
+	path := filepath.Join(t.TempDir(), "tuned.json")
+	st, err := LoadStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := runnerFunc(func(_ *device.Machine, _ workload.Task, p cost.Plan) Measurement {
+		if p.ID() == plans[1].ID() {
+			return Measurement{State: "done", Throughput: 3}
+		}
+		return Measurement{State: "done", Throughput: 1}
+	})
+	rec, wi := Tune(st, runner, m, task, plans)
+	if wi != 1 {
+		t.Fatalf("faster measured candidate must win, got %d", wi)
+	}
+	if rec.WinnerID != plans[1].ID() {
+		t.Fatalf("winner ID = %q, want %q", rec.WinnerID, plans[1].ID())
+	}
+	hasWinnerMeasurement := false
+	for _, ms := range rec.Measurements {
+		if ms.PlanID == rec.WinnerID && ms.State == "done" {
+			hasWinnerMeasurement = true
+		}
+	}
+	if !hasWinnerMeasurement {
+		t.Fatalf("official writer omitted the winning measurement: %#v", rec.Measurements)
+	}
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	st2, err := LoadStore(path)
+	if err != nil {
+		t.Fatalf("official writer output must remain loadable: %v", err)
+	}
+	reloaded, ok := st2.Lookup(m, task)
+	if !ok {
+		t.Fatal("official writer output must remain lookup-able after reload")
+	}
+	if reloaded.WinnerID != rec.WinnerID {
+		t.Fatalf("reloaded winner ID = %q, want %q", reloaded.WinnerID, rec.WinnerID)
 	}
 }
