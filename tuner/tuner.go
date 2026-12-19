@@ -85,6 +85,7 @@ func sanitizeCandidates(cands []Candidate) []Candidate {
 			continue
 		}
 		ms := *c.Measurement
+		ms.PlanID = c.Plan.ID()
 		if problems := measurementProblems(ms, true); len(problems) > 0 {
 			ms = rejectMeasurement(ms, problems)
 		}

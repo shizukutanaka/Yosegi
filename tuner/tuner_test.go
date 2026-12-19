@@ -467,3 +467,54 @@ func TestTuneStoreRoundTripPreservesWinnerMeasurement(t *testing.T) {
 		t.Fatalf("reloaded winner ID = %q, want %q", reloaded.WinnerID, rec.WinnerID)
 	}
 }
+
+func TestCommitNormalizesMeasurementPlanIDs(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		planID string
+	}{
+		{name: "mismatched plan ID", planID: "bogus-id"},
+		{name: "empty plan ID", planID: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, task := machineAndTask()
+			path := filepath.Join(t.TempDir(), "tuned.json")
+			st, err := LoadStore(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			loserPlan := planFor("a", 1)
+			winnerPlan := planFor("b", 1)
+			cands := []Candidate{
+				{Plan: loserPlan, Measurement: &Measurement{PlanID: tc.planID, Throughput: 1, State: "done"}},
+				{Plan: winnerPlan, Measurement: &Measurement{PlanID: tc.planID, Throughput: 3, State: "done"}},
+			}
+			if w := st.Commit(m, task, cands); w != 1 {
+				t.Fatalf("commit winner: got %d", w)
+			}
+			if err := st.Save(); err != nil {
+				t.Fatal(err)
+			}
+			st2, err := LoadStore(path)
+			if err != nil {
+				t.Fatalf("committed record must survive Save and LoadStore: %v", err)
+			}
+			rec, ok := st2.Lookup(m, task)
+			if !ok {
+				t.Fatal("lookup after reload must hit")
+			}
+			if len(rec.Measurements) != len(cands) {
+				t.Fatalf("measurement count = %d, want %d", len(rec.Measurements), len(cands))
+			}
+			for i, c := range cands {
+				if rec.Measurements[i].PlanID != c.Plan.ID() {
+					t.Fatalf("measurement %d plan ID = %q, want candidate plan ID %q", i, rec.Measurements[i].PlanID, c.Plan.ID())
+				}
+			}
+			if rec.Measurements[1].PlanID != rec.WinnerID || rec.WinnerID != winnerPlan.ID() {
+				t.Fatalf("winner measurement plan ID = %q, winner ID = %q, want %q", rec.Measurements[1].PlanID, rec.WinnerID, winnerPlan.ID())
+			}
+		})
+	}
+}
